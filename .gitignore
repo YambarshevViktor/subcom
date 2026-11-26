@@ -4,6 +4,7 @@
 .LSOverride
 
 # Agents / AI local files
+AGENTS.md
 agents/
 .agents/
 .opencode/
