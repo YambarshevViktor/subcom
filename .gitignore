@@ -1,0 +1,22 @@
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+
+# Agents / AI local files
+agents/
+.agents/
+.opencode/
+.Muse/
+.cursor/
+
+# Editors
+.vscode/
+.idea/
+*.swp
+*~
+
+# Logs & temp
+*.log
+tmp/
+temp/
