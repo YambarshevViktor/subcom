@@ -12,7 +12,7 @@ function analyzeTech(cues) {
     durationMs: 0, firstStartMs: 0, lastEndMs: 0,
     avgCps: 0, maxCps: 0, avgLen: 0,
     emptyCount: 0, overlapCount: 0, highCpsCount: 0,
-    longLineCount: 0, tooShortCount: 0, tooLongCount: 0,
+    longLineCount: 0, tooShortCount: 0, tooLongCount: 0, topCount: 0,
   };
   if (!cues.length) return t;
   const sorted = [...cues].sort((a, b) => a.startMs - b.startMs);
@@ -22,6 +22,7 @@ function analyzeTech(cues) {
   let cpsSum = 0;
   sorted.forEach((c, i) => {
     const plain = c.text.replace(/\s+/g, " ").trim();
+    if (c.posTop) t.topCount++;
     t.totalChars += plain.length;
     t.totalWords += plain ? plain.split(/\s+/).length : 0;
     if (!plain) t.emptyCount++;
@@ -33,7 +34,9 @@ function analyzeTech(cues) {
     if (dur < MIN_DUR) t.tooShortCount++;
     if (dur > MAX_DUR) t.tooLongCount++;
     const p = sorted[i - 1];
-    if (p && c.startMs < p.endMs - 1) t.overlapCount++;
+    // верхние титры ({\an8}) поверх нижних реплик висят в разных рядах экрана —
+    // это не визуальный нахлёст, так и задумано
+    if (p && c.startMs < p.endMs - 1 && !!c.posTop === !!p.posTop) t.overlapCount++;
   });
   t.avgCps = cpsSum / sorted.length;
   t.avgLen = t.totalChars / sorted.length;
@@ -167,7 +170,7 @@ function scoreCls(v) {
   return v >= 7 ? "good" : v >= 5 ? "warn" : "bad";
 }
 
-/* ---------- качество: 6 критериев как в чате, всё локально ---------- */
+/* ---------- качество: критерии смысла, всё локально ---------- */
 const MED = (a) => {
   if (!a.length) return 0;
   const s = [...a].sort((x, y) => x - y);
@@ -200,7 +203,7 @@ const MT_PHRASES = [
   { re: /это имеет смысл/i, hint: "«это имеет смысл» → калька it makes sense, живее «это логично / понятно»", hintEn: "“это имеет смысл” → calque of it makes sense, more alive “это логично / понятно”" },
   { re: /о мой бог/i, hint: "«о мой бог» → калька oh my god, обычно «боже мой / господи»", hintEn: "“о мой бог” → calque of oh my god, usually “боже мой / господи”" },
   { re: /в конце дня/i, hint: "«в конце дня» → калька at the end of the day, обычно «в итоге»", hintEn: "“в конце дня” → calque of at the end of the day, usually “в итоге”" },
-  { re: /ты (же )?знаешь,/i, hint: "«ты знаешь, ...» → мусор you know, живой обычно выкидывает", hintEn: "“ты знаешь, ...” → filler you know, a human usually drops it" },
+  { re: /ты (же )?знаешь,/i, compl: /ты (же )?знаешь,\s*(кто|что|как|где|куда|откуда|почему|зачем|сколько|насколько|ли|како|че[йяё]|котор)/i, hint: "«ты знаешь, ...» → мусор you know, живой обычно выкидывает", hintEn: "“ты знаешь, ...” → filler you know, a human usually drops it" },
   { re: /я имею в виду/i, hint: "«я имею в виду» → частое I mean, проверьте — не через каждую реплику ли", hintEn: "“я имею в виду” → frequent I mean, check it is not in every other line" },
   { re: /сделай это/i, hint: "«сделай это» → калька do it, обычно «давай / сделай так»", hintEn: "“сделай это” → calque of do it, usually “давай / сделай так”" },
 ];
@@ -218,6 +221,30 @@ function sdhOf(f) {
   const pct = f.cues.length ? n / f.cues.length : 0;
   return { n, pct, ex, verdict: pct >= 0.08 ? t("sdhYes") : pct >= 0.03 ? t("sdhSome") : t("sdhClean") };
 }
+// Повтор внутри одной реплики — след расшифровки дубляжа/транскрипта:
+// «Тяни! Тяни! Тяни!», «Лицо. Лицо. Лицо.» Живой переводчик так не пишет.
+function isRepeatCue(t) {
+  const s = String(t || "").trim();
+  if (!s) return false;
+  // одинаковые короткие предложения подряд
+  const segs = s.split(/[!?…]+\s*|\.\s+/).map((x) => normW(x)).filter(Boolean);
+  if (segs.length >= 2 && new Set(segs).size === 1 && segs[0].split(" ").filter(Boolean).length <= 3) return true;
+  // одно слово доминирует в реплике
+  const words = normW(s).split(" ").filter((w) => w && w.length >= 2);
+  if (words.length < 3) return false;
+  const cnt = {};
+  for (const w of words) cnt[w] = (cnt[w] || 0) + 1;
+  const top = Math.max(...Object.values(cnt));
+  return top >= 3 && top / words.length >= 0.5;
+}
+function repeatOf(f) {
+  let n = 0;
+  const ex = [];
+  for (const c of f.cues) {
+    if (isRepeatCue(c.text)) { n++; if (ex.length < 2) ex.push({ t: String(c.text || ""), c }); }
+  }
+  return { n, pct: f.cues.length ? n / f.cues.length : 0, ex };
+}
 function garbageOf(f) {
   let latin = 0, caps = 0;
   const latEx = [], capsEx = [];
@@ -229,14 +256,19 @@ function garbageOf(f) {
     if (/[A-Za-z]{4,}/.test(t)) { latin++; if (latEx.length < 2) latEx.push({ t, c }); }
     const letters = (t.match(/[А-Яа-яЁёA-Za-z]/g) || []).length;
     const up = (t.match(/[А-ЯЁA-Z]/g) || []).length;
-    if (letters >= 12 && up / letters > 0.7 && /[А-ЯЁA-Z]/.test(t)) { caps++; if (capsEx.length < 2) capsEx.push({ t, c }); }
+    // короткий крик/вывеска/титры капсом — норма (см. Инфо), мусор — только длинные капс-простыни
+    const plainLen = t.replace(/\s+/g, " ").trim().length;
+    if (letters >= 12 && up / letters > 0.7 && /[А-ЯЁA-Z]/.test(t) && plainLen > 60) { caps++; if (capsEx.length < 2) capsEx.push({ t, c }); }
     const q1 = (t.match(/«/g) || []).length, q2 = (t.match(/»/g) || []).length;
     const b1 = (t.match(/\(/g) || []).length, b2 = (t.match(/\)/g) || []).length;
     const dq = (t.match(/"/g) || []).length;
     if (q1 !== q2 || b1 !== b2 || dq % 2 === 1) { unclosed++; if (unEx.length < 2) unEx.push({ t, c }); }
-    if (/<[^>]+>/.test(t) || /\\N/.test(t) || /\{[^}]*\\/.test(t)) tags++;
+    // разрешённое форматирование (<i>/<b>/<u>/<font>) — не мусор, остальное — да
+    const noFmt = t.replace(/<\s*\/?\s*(b|i|u|font)[^>]*>/gi, "");
+    if (/<[^>]+>/.test(noFmt) || /\\N/.test(t) || /\{[^}]*\\/.test(t)) tags++;
   }
-  return { latin, latinPct: f.cues.length ? latin / f.cues.length : 0, latEx, caps, capsPct: f.cues.length ? caps / f.cues.length : 0, capsEx, unclosed, unEx, tags };
+  const rep = repeatOf(f);
+  return { latin, latinPct: f.cues.length ? latin / f.cues.length : 0, latEx, caps, capsPct: f.cues.length ? caps / f.cues.length : 0, capsEx, unclosed, unEx, tags, rep };
 }
 function formalOf(f) {
   let hits = 0;
@@ -271,7 +303,11 @@ function mtOf(f, original, acc) {
     if (/(^|\s)--(\s|$)/.test(t)) ddash++;
     if (/\b(мой|моя|моё|мои|моего|моей|моим|моими)\b/i.test(t)) mine++;
     for (const p of MT_PHRASES) {
-      if (p.re.test(t) && !phraseSeen.has(p.hint)) { phraseSeen.add(p.hint); if (phraseHits.length < 3) phraseHits.push({ t, c, hint: pick({ ru: p.hint, en: p.hintEn }) }); }
+      if (!p.re.test(t) || phraseSeen.has(p.hint)) continue;
+      // придаточное-дополнение («ты знаешь, кто я») — содержание, а не мусорный you know
+      if (p.compl && p.compl.test(t)) continue;
+      phraseSeen.add(p.hint);
+      if (phraseHits.length < 3) phraseHits.push({ t, c, hint: pick({ ru: p.hint, en: p.hintEn }) });
     }
   }
   const words = Math.max(1, f.tech.totalWords);
@@ -362,6 +398,8 @@ const ISSUE_KEY = [
   [/^(Синхрон|Sync)/, "sync"],
   [/^(Непереведённые|Капс:|Оборванные|Остатки тегов|Untranslated|Caps:|Unclosed|Leftover tags)/, "trash"],
   [/^(Машинный стиль|Канцелярит:|Тяжёлые реплики|Machine-like style|Officialese:|Heavy lines)/, "nat"],
+  [/^(Повторы|Repeats)/, "trash"],
+  [/^(Хвост|Tail)/, "sync"],
   [/^(Потери\/отсебятина|Подозрительно короткие|Калька:|Losses\/added text|Suspiciously short|Calque:)/, "acc"],
   [/^(Автоперевод|Дословный|Все на «вы»|Спикеры:|Междометия-мусор|Зеркало оригинала|Auto-translation|Word-for-word|Everyone addressed|Speaker labels|Filler junk|Literal footprint|Mirror of the original)/, "mt"],
 ];
@@ -441,16 +479,72 @@ function versionPair(fa, fb, groups) {
 }
 // Микро-счёт читаемости для тай-брейка при равных итогах.
 // Шкала мелкая: влияет только на порядок при одинаковом финале, формулу не меняет.
+// лексическое разнообразие 0..1: живой литературный перевод варьирует словарь,
+// расшифровка дубляжа топчется на тех же словах
+function ttrOf(f) {
+  let uniq = 0, tot = 0;
+  try {
+    const seen = new Set();
+    for (const c of f.cues) for (const w of wordsOf(c.text)) { tot++; seen.add(w); }
+    uniq = seen.size;
+  } catch (e) {}
+  return tot ? uniq / tot : 0;
+}
+// Намеренный сленг — окраска художественного перевода. Сюда НЕ входят
+// междометия транскрипта (э/ну/ага/угу/типа) — это признак разговорного
+// дубляжного стиля, а не украшательства; нейтрально-частых «давай/ладно»
+// тоже нет. Восклицания сами по себе стиль не определяют.
+const SLANG_RE = /(^|[^а-яёa-z])(блин|фиг|фигня|черт|чёрт|хрен|капец|пипец|нифига|фига|обалдеть|офигеть|прикольно|круто|клёво|чувак|братан|дружище|точняк|погодь|обожди|эвон|эва|эге|ишь|авось|небось|дескать|короче|ё-моё|ёлки|да ну|ну да|ух ты|вот так|вот-вот|так-то|м-да|вот это да)($|[^а-яёa-z])/i;
+// доля реплик с намеренным сленгом (0..1)
+function colorOf(f) {
+  let n = 0;
+  for (const c of f.cues) {
+    if (SLANG_RE.test(c.text.replace(/\s+/g, " ").trim())) n++;
+  }
+  return f.cues.length ? n / f.cues.length : 0;
+}
+// ярлык стиля для карточки раздела 1: только показ, формулу не меняет.
+// Калибровка по живым файлам «Одиссеи» (по ~1900 реплик):
+// 801-дуб: 4.40 сл/реп, CPS 11.3; 870-нейтр: 4.55 сл/реп, CPS 14.1;
+// 947-расшир: 5.22 сл/реп, TTR 0.362 против ~0.30.
+// Вывод: длина у всех короткая, смотрят связки — длинные И разнообразные
+// фразы (расширенный), короткие И спокойные (под озвучку).
+function styleOf(f, q) {
+  const te = f.tech;
+  const avgW = te.cueCount ? te.totalWords / te.cueCount : 99;
+  const formal = q ? q.formal.per1000 : 0;
+  const extr = q && q.acc ? q.acc.extrShare : -1;
+  if (formal >= 4) return "styleBook";
+  // расширенный: длинные фразы И разнообразный словарь (поодиночке — не показатель)
+  if ((avgW >= 5.0 && ttrOf(f) >= 0.32) || extr >= 0.25 || colorOf(f) >= 0.06) return "styleRich";
+  // разговорный под озвучку: короткие фразы в спокойном темпе
+  if (avgW < 4.7 && te.avgCps < 13) return "styleDub";
+  if (extr >= 0 && extr <= 0.12) return "styleNeutralOrig";
+  return "styleNeutral";
+}
 function polishOf(r) {
   const f = r.f, q = r.q, te = f.tech;
   const avgW = te.cueCount ? te.totalWords / te.cueCount : 99;
   let p = 0;
-  p += -te.avgCps * 0.03;
-  p += -te.maxCps * 0.02;
+  // поштучно, а не через экстремумы: один рваный кусок не должен карать весь файл
+  // сильнее, чем все аккуратные титры вместе взятые
+  p += -te.highCpsCount * 0.1;
   p += -te.longLineCount * 0.15;
   p += -te.overlapCount * 0.2;
   p += -te.tooShortCount * 0.05 - te.tooLongCount * 0.1;
-  p += -avgW * 0.1;
+  p += -avgW * 0.05;
+  // Только тай-брейк, формулу не меняет.
+  p += Math.min(1.2, ttrOf(f) * 3);
+  // размеченный курсивом закадр и верхние титры — аккуратная поштучная работа,
+  // каждый такой кусок чинит реальную проблему чтения
+  let itN = 0;
+  for (const c of f.cues) if (c.italic) itN++;
+  p += Math.min(0.8, itN * 0.05);
+  let topN = 0;
+  for (const c of f.cues) if (c.posTop) topN++;
+  // каждый верхний титр — один исправленный «титры поверх диалога»,
+  // вес как у убранного нахлёста
+  p += Math.min(1.0, topN * 0.2);
   if (q) {
     p += -(q.garbage.latin + q.garbage.caps + q.garbage.unclosed) * 0.2 - q.garbage.tags * 0.15;
     p += -q.formal.hits * 0.15;
@@ -463,6 +557,7 @@ function qualityOf(pool, groups, original) {
   const sync = syncOf(pool, groups);
   const medCues = MED(pool.map((f) => f.cues.length)) || 1;
   const medWords = MED(pool.map((f) => f.tech.totalWords)) || 1;
+  const minEnd = Math.min(...pool.map((f) => f.tech.lastEndMs));
   const Q = {};
   for (const f of pool) {
     const issues = [];
@@ -482,12 +577,22 @@ function qualityOf(pool, groups, original) {
     if (Math.abs(sy.med) > 2000) { syncNote = t("syncOff", { s: (sy.med / 1000).toFixed(1) }); q -= 3; issues.push({ l: "bad", t: t("issSyncOff", { s: (sy.med / 1000).toFixed(1) }) }); }
     else if (Math.abs(sy.med) > 800) { syncNote = t("syncShift", { s: (sy.med / 1000).toFixed(1) }); q -= 1.5; issues.push({ l: "warn", t: t("issSyncShift", { s: (sy.med / 1000).toFixed(1) }) }); }
     if (sy.mad > 800) { q -= 1; issues.push({ l: "warn", t: t("issSyncMad", { s: (sy.mad / 1000).toFixed(1) }) }); }
+    // хвост: файл заканчивается заметно позже остальных — лишний хвост/уплывший синхрон.
+    // Симметрию медианного сдвига (при 2 файлах оба «уехали» одинаково) это разрывает:
+    // виноват именно тот, кто висит дольше.
+    const lateBy = f.tech.lastEndMs - minEnd;
+    if (lateBy > 600000) { q -= 2; issues.push({ l: "bad", t: t("issTail", { m: (Math.round(lateBy / 6000) / 10).toString() }) }); }
+    else if (lateBy > 180000) { q -= 1; issues.push({ l: "warn", t: t("issTail", { m: (Math.round(lateBy / 6000) / 10).toString() }) }); }
     // 4-5. мусор и естественность
     const g = garbageOf(f);
     if (g.latinPct > 0.03) { q -= Math.min(2, g.latinPct * 40); issues.push({ l: g.latinPct > 0.08 ? "bad" : "warn", t: t("issLatin", { n: g.latin, p: Math.round(g.latinPct * 100), ex: g.latEx[0] ? g.latEx[0].t.slice(0, 60) : "" }) }); }
     if (g.capsPct > 0.05) { q -= 1; issues.push({ l: "warn", t: t("issCaps", { n: g.caps }) }); }
     if (g.unclosed) { q -= Math.min(1.5, (g.unclosed / Math.max(1, f.cues.length)) * 50); issues.push({ l: "warn", t: t("issUnclosed", { n: g.unclosed }) }); }
     if (g.tags) { q -= 0.5; issues.push({ l: "warn", t: t("issTags", { n: g.tags }) }); }
+    // повторы дубляжа: «Тяни! Тяни! Тяни!» — живой перевод так не пишет
+    const rp = g.rep || { n: 0, pct: 0, ex: [] };
+    if (rp.pct > 0.03) { q -= 2; issues.push({ l: "bad", t: t("issRepeat", { n: rp.n, p: Math.round(rp.pct * 100), ex: rp.ex.length ? rp.ex[0].t.slice(0, 60) : "" }) }); }
+    else if (rp.pct > 0.01 || rp.n >= 3) { q -= 1; issues.push({ l: "warn", t: t("issRepeat", { n: rp.n, p: Math.round(rp.pct * 100), ex: rp.ex.length ? rp.ex[0].t.slice(0, 60) : "" }) }); }
     const fm = formalOf(f);
     if (fm.per1000 >= 5) { q -= 2; issues.push({ l: "bad", t: t("issFormalBad", { n: fm.hits, ex: fm.ex.map((x) => x.hint).slice(0, 2).join("; ") }) }); }
     else if (fm.per1000 >= 2) { q -= 1; issues.push({ l: "warn", t: t("issFormalWarn", { n: fm.hits, ex: fm.ex.map((x) => x.hint).slice(0, 2).join("; ") }) }); }

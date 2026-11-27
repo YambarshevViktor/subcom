@@ -50,7 +50,8 @@ function parseSRT(t) {
     const s = pSrt(parts[0]), e = pSrt(parts[1].trim().split(/\s+/)[0]);
     if (s == null || e == null) { warns.push(t("warnBadTc", { ex: L[li].slice(0, 60) })); continue; }
     n++;
-    cues.push({ index: n, startMs: s, endMs: e, text: cleanS(L.slice(li + 1).join("\n")) });
+    const raw = L.slice(li + 1).join("\n");
+    cues.push({ index: n, startMs: s, endMs: e, text: cleanS(raw), italic: /<\s*i[\s>]/i.test(raw), posTop: /\\an[789](?!\d)/i.test(raw) });
   }
   return { cues, warns };
 }
@@ -72,7 +73,8 @@ function parseVTT(t) {
     const s = pVtt(p[0]), e = pVtt(p[1].trim().split(/\s+/)[0]);
     if (s == null || e == null) { warns.push(t("warnBadTcVtt")); buf = []; return; }
     n++;
-    cues.push({ index: n, startMs: s, endMs: e, text: cleanS(buf.slice(li + 1).join("\n").replace(/<[^>]*>/g, "")) });
+    const rawV = buf.slice(li + 1).join("\n");
+    cues.push({ index: n, startMs: s, endMs: e, text: cleanS(rawV.replace(/<[^>]*>/g, "")), italic: /<\s*i[\s>]/i.test(rawV), posTop: /\\an[789](?!\d)/i.test(rawV) });
     buf = [];
   };
   for (; i <= lines.length; i++) {
@@ -104,7 +106,8 @@ function parseASS(t) {
     const s = pAss(get("start")), e = pAss(get("end"));
     if (s == null || e == null) { warns.push(t("warnBadTcAss")); continue; }
     n++;
-    cues.push({ index: n, startMs: s, endMs: e, text: cleanS(get("text").replace(/\\N/g, "\n").replace(/\\n/g, "\n")) });
+    const rawA = get("text");
+    cues.push({ index: n, startMs: s, endMs: e, text: cleanS(rawA.replace(/\\N/g, "\n").replace(/\\n/g, "\n")), italic: /<\s*i[\s>]/i.test(rawA) || /\\i1/i.test(rawA), posTop: /\\an[789](?!\d)/i.test(rawA) });
   }
   return { cues, warns };
 }

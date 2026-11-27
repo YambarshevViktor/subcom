@@ -70,7 +70,8 @@ function cueFlags(c) {
   for (const p of MT_PHRASES) { if (p.re.test(t)) { phrase = 1; break; } }
   const cps = cpsOf(c) > MAX_CPS ? 1 : 0;
   const long = String(c.text || "").split("\n").some((l) => l.trim().length > MAX_LINE) ? 1 : 0;
-  f = { sdh, latin, caps, unclosed, tags, formal, speaker, interj, phrase, cps, long };
+  const rep = (typeof isRepeatCue === "function" && isRepeatCue(c.text)) ? 1 : 0;
+  f = { sdh, latin, caps, unclosed, tags, formal, speaker, interj, phrase, cps, long, rep };
   _flagCache.set(c, f);
   return f;
 }
@@ -78,16 +79,18 @@ const FLAG_LABEL_RU = {
   sdh: "SDH/спикеры", latin: "латиница", caps: "капс", unclosed: "битые кавычки",
   tags: "остатки тегов", formal: "канцелярит", speaker: "«мужчина:/женщина:»",
   interj: "междометия «хм»", phrase: "дословные кальки", cps: "слишком быстрый CPS", long: "длинные строки",
+  rep: "повторы «Тяни! Тяни!»",
 };
 const FLAG_LABEL_EN = {
   sdh: "SDH/speakers", latin: "latin", caps: "caps", unclosed: "broken quotes",
   tags: "leftover tags", formal: "officialese", speaker: "“man:/woman:”",
   interj: "“hmm” fillers", phrase: "word-for-word calques", cps: "too fast CPS", long: "long lines",
+  rep: "repeats",
 };
 function cueIssueScore(c) {
   const f = cueFlags(c);
   return f.sdh + f.latin + f.caps + f.unclosed + f.tags + f.formal +
-    f.speaker * 2 + f.interj + f.phrase * 0.7 + f.cps + f.long * 0.5;
+    f.speaker * 2 + f.interj + f.phrase * 0.7 + (f.rep || 0) * 1.5 + f.cps + f.long * 0.5;
 }
 function decisiveOf(groups, rows) {
   const out = new Map();
@@ -101,6 +104,8 @@ function decisiveOf(groups, rows) {
     let wEmpty = true;
     for (const it of wItems) if (String(it.c.text || "").trim()) { wEmpty = false; break; }
     if (wEmpty) continue;
+    // отрезок из одних повторов у победителя — не заслуга: остальные правильно его пропустили
+    if (typeof isRepeatCue === "function" && wItems.every((it) => isRepeatCue(it.c.text))) continue;
     let s = 0;
     const reasons = [];
     const missing = [];
@@ -296,9 +301,14 @@ function runCompare(scroll) {
     return;
   }
   const groups = matchGroups(pool, S.original);
+  // Отрезки, где есть только мусорные повторы («Тяни! Тяни! Тяни!») — не содержание:
+  // файл, который правильно их выкинул, не должен терять покрытие.
+  const hasRep = typeof isRepeatCue === "function" ? isRepeatCue : () => false;
+  const contentGroups = groups.filter((g) => !g.items.every((it) => hasRep(it.c.text)));
+  const covDen = contentGroups.length || 1;
   const cov = {};
   for (const f of pool) {
-    cov[f.id] = groups.length ? groups.filter((g) => g.items.some((it) => it.f === f.id)).length / groups.length : 0;
+    cov[f.id] = contentGroups.filter((g) => g.items.some((it) => it.f === f.id)).length / covDen;
   }
   const qmap = qualityOf(pool, groups, S.original);
   const rows = pool.map((f) => {
@@ -309,8 +319,9 @@ function runCompare(scroll) {
     return { f, coverage: cov[f.id] || 0, score: tech, qscore: qual, final, q: qmap[f.id], fine: 0 };
   });
   rows.forEach((r) => { try { r.fine = polishOf(r); } catch (e) { r.fine = 0; } });
-  // тай-брейк при равных итогах: сначала микро-читаемость, затем имя файла —
-  // детерминированно, а не порядком загрузки
+  // порядок — по показанной оценке; при равной показанной решает polish
+  // (микро-читаемость и аккуратная разметка: курсив, верхние титры),
+  // затем имя файла — детерминированно, а не порядком загрузки
   rows.sort((a, b) => (b.final - a.final) || (b.fine - a.fine) ||
     String(a.f.fileName).localeCompare(String(b.f.fileName), S.lang === "en" ? "en" : "ru"));
   // версии одного перевода: топ-2 почти тем же текстом, а итоги в пределах погрешности
@@ -380,6 +391,7 @@ function renderArticle(groups, rows, ver) {
     h += '<div class="qcard' + (i === 0 ? " win" : "") + '"><div class="qcard-top"><span class="score ' + scoreCls(r.final) + '">' + r.final.toFixed(1) + "</span><h4>" + esc(r.f.fileName) + "</h4></div>";
     h += '<div class="qscore">' + t("cardTechSense", { t: r.score.toFixed(1), s: r.qscore.toFixed(1) }) + "</div>";
     h += '<div class="qrow">' + t("cardAuthor", { a: esc(authorFull(r.f)) }) + "</div>";
+    // Стиль скрыт до доработки: h += '<div class="qrow">' + t("cardStyle", { s: t(styleOf(r.f, r.q)) }) + "</div>";
     if (r.q && r.q.mt) h += '<div class="qrow">' + t("cardMt", { v: (r.q.mt.isMT ? "⛔ " : "") + esc(r.q.mt.verdict) + (r.q.mt.isMT ? " (" + t("footprint") + " " + r.q.mt.score + ")" : "") }) + "</div>";
     h += '<div class="qrow">' + t("cardCov", { p: Math.round(r.coverage * 100), m: missed, t: total, c: r.f.tech.avgCps.toFixed(1), h: r.f.tech.highCpsCount }) + "</div>";
     if (r.q) h += '<div class="qrow">' + t("cardSense", { sdh: esc(r.q.sdh.verdict), sy: esc(r.q.syncNote), fn: esc(r.q.fullNote) }) + "</div>";
@@ -451,7 +463,7 @@ function renderArticle(groups, rows, ver) {
 
   /* 4. техника */
   h += '<h3 id="sec4">' + esc(t("sec4h")) + "</h3>";
-  h += '<div class="scrollx"><table class="rep"><tr><th class="c-idx">№</th><th class="c-file">' + esc(t("thFile")) + '</th><th>CPS &gt; 25</th><th>' + t("thLong") + "</th><th>" + esc(t("thOver")) + "</th><th>" + esc(t("thShort")) + "</th><th>" + esc(t("thTooLong")) + "</th></tr>";
+  h += '<div class="scrollx"><table class="rep"><tr><th class="c-idx">№</th><th class="c-file">' + esc(t("thFile")) + '</th><th>CPS &gt; 25</th><th>' + t("thLong") + "</th><th>" + esc(t("thOver")) + "</th><th>" + esc(t("thShort")) + "</th><th>" + esc(t("thTooLong")) + "</th><th>" + esc(t("thTop")) + "</th></tr>";
   rows.forEach((r, i) => {
     const te = r.f.tech;
     h += '<tr' + (i === 0 ? ' class="win"' : "") + '><td class="num c-idx">' + (i + 1) + '</td>' +
@@ -460,7 +472,8 @@ function renderArticle(groups, rows, ver) {
       '<td class="num">' + te.longLineCount + "</td>" +
       '<td class="num">' + te.overlapCount + "</td>" +
       '<td class="num">' + te.tooShortCount + "</td>" +
-      '<td class="num">' + te.tooLongCount + "</td></tr>";
+      '<td class="num">' + te.tooLongCount + "</td>" +
+      '<td class="num">' + (te.topCount || 0) + "</td></tr>";
   });
   h += "</table></div>";
   h += '<p class="tiny">' + esc(t("note4")) + "</p>";
@@ -500,7 +513,7 @@ function renderArticle(groups, rows, ver) {
       (q.formal.ex.length ? t("qNatEx", { ex: esc(q.formal.ex[0].t.slice(0, 60)), hint: esc(q.formal.ex[0].hint) }) : "") + "." + w("nat") + "</div>";
     // 6. мусор
     const g = q.garbage;
-    h += '<div class="qrow">' + t("qTrash", { l: g.latin, c: g.caps, u: g.unclosed, g: g.tags }) + w("trash") + "</div>";
+    h += '<div class="qrow">' + t("qTrash", { l: g.latin, c: g.caps, u: g.unclosed, g: g.tags, r: g.rep ? g.rep.n : 0 }) + w("trash") + "</div>";
     // 7. автоперевод — главный ответ на «почему дословный выше живого»
     if (q.mt) {
       let m = t("qMt", { v: esc(q.mt.verdict), s: q.mt.score, sp: q.mt.speaker, ij: q.mt.interj, vy: q.mt.vy, ty: q.mt.ty, mirror: q.mt.mirror ? t("qMtMirror") : "" });
