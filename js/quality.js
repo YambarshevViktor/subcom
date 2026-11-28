@@ -13,6 +13,8 @@ function analyzeTech(cues) {
     avgCps: 0, maxCps: 0, avgLen: 0,
     emptyCount: 0, overlapCount: 0, highCpsCount: 0,
     longLineCount: 0, tooShortCount: 0, tooLongCount: 0, topCount: 0,
+    avgDurMs: 0, short12Count: 0, shortCharsCount: 0,
+    short12Pct: 0, shortCharsPct: 0, wpm: 0,
   };
   if (!cues.length) return t;
   const sorted = [...cues].sort((a, b) => a.startMs - b.startMs);
@@ -20,6 +22,7 @@ function analyzeTech(cues) {
   t.lastEndMs = Math.max(...sorted.map((c) => c.endMs));
   t.durationMs = t.lastEndMs - t.firstStartMs;
   let cpsSum = 0;
+  let durSum = 0;
   sorted.forEach((c, i) => {
     const plain = c.text.replace(/\s+/g, " ").trim();
     if (c.posTop) t.topCount++;
@@ -31,8 +34,11 @@ function analyzeTech(cues) {
     if (v > MAX_CPS) t.highCpsCount++;
     if (c.text.split("\n").some((l) => l.trim().length > MAX_LINE)) t.longLineCount++;
     const dur = c.endMs - c.startMs;
+    durSum += dur;
     if (dur < MIN_DUR) t.tooShortCount++;
     if (dur > MAX_DUR) t.tooLongCount++;
+    if (dur < FLICK_SHORT_MS) t.short12Count++;
+    if (plain.length < FLICK_CHARS) t.shortCharsCount++;
     const p = sorted[i - 1];
     // верхние титры ({\an8}) поверх нижних реплик висят в разных рядах экрана —
     // это не визуальный нахлёст, так и задумано
@@ -40,16 +46,26 @@ function analyzeTech(cues) {
   });
   t.avgCps = cpsSum / sorted.length;
   t.avgLen = t.totalChars / sorted.length;
+  t.avgDurMs = durSum / sorted.length;
+  t.short12Pct = t.short12Count / sorted.length;
+  t.shortCharsPct = t.shortCharsCount / sorted.length;
+  t.wpm = t.durationMs > 0 ? t.totalWords / (t.durationMs / 60000) : 0;
   return t;
 }
 
-/* ---------- сопоставление по времени ---------- */
-function matchGroups(files, original) {
+/* ---------- сопоставление по времени (со сдвигом релиза) ---------- */
+// shifts: {fileId: ms} — глобальный сдвиг каждого перевода, подобранный до
+// группировки. Группируем по сдвинутому времени, а показываем оригинальные
+// тайминги (it.c.* не трогаем) — сдвиг это релиз, а не качество.
+function matchGroups(files, original, shifts) {
   const all = original ? files.concat([original]) : files;
+  const shOf = (fid) => (shifts && shifts[fid]) || 0;
   const ev = [];
   for (const f of all) for (const c of f.cues) {
-    ev.push({ t: Math.min(c.startMs, c.endMs), k: "s", f: f.id, c });
-    ev.push({ t: Math.max(c.startMs, c.endMs), k: "e", f: f.id, c });
+    const sh = f.id === (original && original.id) ? 0 : shOf(f.id);
+    const s = Math.min(c.startMs, c.endMs) + sh, e = Math.max(c.startMs, c.endMs) + sh;
+    ev.push({ t: s, k: "s", f: f.id, c, s, e });
+    ev.push({ t: e, k: "e", f: f.id, c, s, e });
   }
   ev.sort((a, b) => a.t - b.t || (a.k === "s" ? -1 : 1));
   const groups = [];
@@ -66,7 +82,7 @@ function matchGroups(files, original) {
     if (e.k === "s") {
       open++;
       cur.items.push({ f: e.f, c: e.c });
-      cur.endMs = Math.max(cur.endMs, Math.max(e.c.startMs, e.c.endMs));
+      cur.endMs = Math.max(cur.endMs, e.e);
     } else {
       open = Math.max(0, open - 1);
       if (open === 0 && cur) cur.endMs = Math.max(cur.endMs, e.t);
@@ -86,7 +102,8 @@ function matchGroups(files, original) {
       items: [],
     }));
     for (const it of g.items) {
-      const s = Math.min(it.c.startMs, it.c.endMs), e = Math.max(it.c.startMs, it.c.endMs);
+      const ish = shOf(it.f);
+      const s = Math.min(it.c.startMs, it.c.endMs) + ish, e = Math.max(it.c.startMs, it.c.endMs) + ish;
       const mid = (s + e) / 2;
       let k = Math.floor((mid - g.startMs) / SEG_MAX_MS);
       if (k < 0) k = 0;
@@ -100,40 +117,167 @@ function matchGroups(files, original) {
   return cut.filter((g) => g.endMs - g.startMs >= 100 || g.items.some((it) => it.c.text.trim()));
 }
 
-/* ---------- оценка 0–10 ---------- */
-function scoreFile(f, coverage) {
+/* ---------- фликер: штрафуем мельтешение так же, как простыни ---------- */
+// Мельтешение из оценки УБРАНО (показ средней реплики в §4 оставлен):
+// короткая реплика с коротким текстом читается отлично, нечитаемое уже
+// штрафует CPS, а отдельного вреда «короткой длительности» доказать нечем —
+// лучший файл тестовой выборки сам нарушал этот порог. Не возвращать без
+// валидации на нескольких фильмах.
+
+/* ---------- оценка техники 0–10: только читаемость, без покрытия ---------- */
+// Полнота (покрытие словами) живёт в смысле; здесь CPS, длинные строки,
+// перекрытия, пустые, затянутые. Нарезка на мелкие куски технику не накручивает.
+function scoreFile(f) {
   const t = f.tech, n = Math.max(1, t.cueCount);
   let s = 10;
-  s -= (1 - coverage) * 6;                                   // пропуски — главное
   s -= Math.min(2.5, (t.highCpsCount / n) * 100 * 0.08);      // слишком быстрый текст
   s -= Math.min(1.5, (t.longLineCount / n) * 100 * 0.05);     // длинные строки
   s -= Math.min(1.5, (t.overlapCount / n) * 100 * 0.15);      // перекрытия
   s -= Math.min(1, (t.emptyCount / n) * 100 * 0.2);           // пустые
+  s -= Math.min(1, (t.tooLongCount / n) * 100 * 0.05);        // зависшие реплики >8 с
   return Math.max(0, Math.min(10, Math.round(s * 10) / 10));
 }
 
-/* ---------- покрытие относительно оригинала ---------- */
-// доля реплик оригинала, у которых есть пересекающаяся по времени реплика перевода
-function coverageVsOriginal(files, original) {
+/* ---------- «к просмотру»: зрительский итог + вето нечитаемого ---------- */
+function viewerOf(tech, sense) {
+  const raw = tech * VIEWER_W_TECH + sense * VIEWER_W_SENSE;
+  const capped = Math.min(raw, tech + VIEWER_TECH_CAP);
+  return Math.max(0, Math.min(10, Math.round(capped * 10) / 10));
+}
+
+/* ---------- глобальный сдвиг релиза: сначала выровнять, потом мерить ---------- */
+// Для каждого перевода ищем сдвиг −MAX_SHIFT_MS…+MAX_SHIFT_MS с лучшим
+// совпадением: перебор кандидатов по голосованию реплик (стиль RANSAC).
+// Знак: итог прибавляется к таймингам файла (как везде: t + shift), т.е.
+// сдвиг = время опоры − время файла. Опора — оригинал, если есть, иначе
+// файл с медианным числом реплик. Сдвиг — это релиз, а не качество.
+function estimateShifts(pool, original) {
+  const shifts = {};
+  if (!pool.length) return shifts;
+  let refCues, refId = null;
+  if (original && original.cues.length) {
+    refCues = original.cues; refId = original.id;
+  } else {
+    const byN = [...pool].sort((a, b) => a.cues.length - b.cues.length);
+    const r = byN[byN.length >> 1];
+    refCues = r.cues; refId = r.id;
+  }
+  const midOf = (c) => (Math.min(c.startMs, c.endMs) + Math.max(c.startMs, c.endMs)) / 2;
+  const refMids = refCues.map(midOf).sort((a, b) => a - b);
+  const nearest = (x) => {
+    let lo = 0, hi = refMids.length - 1;
+    if (!refMids.length) return 0;
+    if (x <= refMids[0]) return refMids[0];
+    if (x >= refMids[hi]) return refMids[hi];
+    while (lo < hi) { const m = (lo + hi) >> 1; if (refMids[m] < x) lo = m + 1; else hi = m; }
+    const a = refMids[lo], b = refMids[Math.max(0, lo - 1)];
+    return Math.abs(a - x) <= Math.abs(b - x) ? a : b;
+  };
+  const INL_MS = 750; // голос «за»: сдвинутая середина легла в ±0,75 с от опоры
+  const madOf = (d) => {
+    if (!d.length) return Infinity;
+    const m = MED(d);
+    return MED(d.map((v) => Math.abs(v - m)));
+  };
+  for (const f of pool) {
+    if (f.id === refId) { shifts[f.id] = 0; continue; }
+    const mids = f.cues.map(midOf).sort((a, b) => a - b);
+    if (!mids.length || !refMids.length) { shifts[f.id] = 0; continue; }
+    // кандидаты: сдвиг к ближайшей опоре для пробы реплик + явный 0
+    const step = Math.max(1, Math.floor(mids.length / 40));
+    const cands = new Set([0]);
+    for (let i = 0; i < mids.length; i += step) cands.add(nearest(mids[i]) - mids[i]);
+    const inliers = (cand) => {
+      const diffs = [];
+      for (const m of mids) {
+        const r = nearest(m + cand);
+        if (Math.abs(m + cand - r) <= INL_MS) diffs.push(r - m);
+      }
+      return diffs;
+    };
+    let best = 0, bestN = -1, bestMad = Infinity;
+    for (const c0 of cands) {
+      const cand = Math.max(-MAX_SHIFT_MS, Math.min(MAX_SHIFT_MS, c0));
+      const d = inliers(cand);
+      const mad = madOf(d);
+      if (d.length > bestN || (d.length === bestN && mad < bestMad)) { best = cand; bestN = d.length; bestMad = mad; }
+    }
+    // уточнение: медиана смещений поддержавших реплик
+    const ind = inliers(best);
+    let med = ind.length ? MED(ind) : best;
+    if (!isFinite(med)) med = best;
+    med = Math.max(-MAX_SHIFT_MS, Math.min(MAX_SHIFT_MS, med));
+    shifts[f.id] = Math.round(med / 100) * 100;
+  }
+  return shifts;
+}
+
+/* ---------- слова реплики (едино с analyzeTech: делим по пробелам) ---------- */
+function cueWords(t) {
+  const s = String(t || "").replace(/\s+/g, " ").trim();
+  return s ? s.split(" ").length : 0;
+}
+
+/* ---------- покрытие диалога по словам: нарезкой не накрутить ---------- */
+// Вес отрезка — медианное число слов в нём; файл получает min(свои слова, вес).
+// Разбей один текст на вдвое больше кусков — слов столько же, покрытие то же.
+function coverageWordOf(pool, contentGroups) {
+  const num = {}, denTotal = {};
+  for (const f of pool) { num[f.id] = 0; }
+  let den = 0;
+  for (const g of contentGroups) {
+    const per = [];
+    const wmap = {};
+    for (const it of g.items) {
+      const w = cueWords(it.c.text);
+      wmap[it.f] = (wmap[it.f] || 0) + w;
+    }
+    for (const fid in wmap) if (wmap[fid] > 0) per.push(wmap[fid]);
+    if (!per.length) continue;
+    const wMed = MED(per) || 1;
+    den += wMed;
+    for (const f of pool) {
+      const w = wmap[f.id] || 0;
+      // насыщение: слов >= COV_SAT от медианы — отрезок засчитан целиком.
+      // Краткий перевод не дырявый: пропуски ловятся нулём, а не налогом
+      // на лаконичность. Нарезку мельче это не поощряет: слов от неё не больше.
+      num[f.id] += Math.min(wMed, w / COV_SAT);
+    }
+  }
+  const o = {};
+  for (const f of pool) o[f.id] = den ? num[f.id] / den : 1;
+  return o;
+}
+
+/* ---------- покрытие относительно оригинала — по словам, со сдвигом ---------- */
+// Доля слов оригинала, у которых в тот же момент (с учётом сдвига релиза)
+// есть реплика перевода. Слова подделать нарезкой нельзя.
+function coverageVsOriginal(files, original, shifts) {
   const o = {};
   if (!original || !original.cues.length) {
     for (const f of files) o[f.id] = null;
     return o;
   }
-  const oSorted = [...original.cues].sort((a, b) => Math.min(a.startMs, a.endMs) - Math.min(b.startMs, b.endMs));
+  const oCues = [...original.cues].sort((a, b) => Math.min(a.startMs, a.endMs) - Math.min(b.startMs, b.endMs));
+  const oWords = oCues.map((c) => cueWords(c.text));
+  const oTotal = oWords.reduce((a, b) => a + b, 0) || 1;
   for (const f of files) {
-    const fSorted = [...f.cues].sort((a, b) => Math.min(a.startMs, a.endMs) - Math.min(b.startMs, b.endMs));
-    let p = 0, hit = 0;
-    for (const oc of oSorted) {
+    const sh = (shifts && shifts[f.id]) || 0;
+    const fSorted = [...f.cues].sort((a, b) => (Math.min(a.startMs, a.endMs) + sh) - (Math.min(b.startMs, b.endMs) + sh));
+    let p = 0, hitW = 0;
+    for (let i = 0; i < oCues.length; i++) {
+      const oc = oCues[i];
       const s = Math.min(oc.startMs, oc.endMs) - EPS_MS, e = Math.max(oc.startMs, oc.endMs) + EPS_MS;
-      while (p < fSorted.length && Math.max(fSorted[p].startMs, fSorted[p].endMs) < s) p++;
+      while (p < fSorted.length && Math.max(fSorted[p].startMs, fSorted[p].endMs) + sh < s) p++;
+      let hit = false;
       for (let k = p; k < fSorted.length; k++) {
         const c = fSorted[k];
-        if (Math.min(c.startMs, c.endMs) > e) break;
-        if (Math.max(c.startMs, c.endMs) >= s) { hit++; break; }
+        if (Math.min(c.startMs, c.endMs) + sh > e) break;
+        if (Math.max(c.startMs, c.endMs) + sh >= s) { hit = true; break; }
       }
+      if (hit) hitW += oWords[i];
     }
-    o[f.id] = hit / oSorted.length;
+    o[f.id] = hitW / oTotal;
   }
   return o;
 }
@@ -196,19 +340,26 @@ const FORMAL_RES = [
 // --- Детектор автоперевода: дословный машинный след, а не смысл ---
 // Спикеры как в транскрипте: «мужчина: хм...», «woman: ...»
 const MT_SPEAKER_RE = /^\s*(мужчина|женщина|парень|девушка|мужской голос|женский голос|голос|диктор|рассказчик|муж|жен|man|woman|male|female|speaker|narrator)\s*[:：]/i;
-// Мусор транскрипта отдельными репликами: хм / эм / ээ / мм — живой переводчик их чистит
+// Реплики из одного междометия («Хм…», «Э…») — голос персонажа, а не машинный
+// след: отличить «машина оставила» от «герой так говорит» эвристикой нельзя,
+// поэтому только считаем для показа в строке МТ, в оценку не идёт.
 const MT_INTERJ_RE = /^\s*(хм+|эм+|эмм+|ээ+|е+|мм+|мхм|м-м+|а+|э+)\s*[.?!…,~\-_]*\s*$/i;
 // Буквальные кальки с английского — почти не встречаются у живых, часто у машины
 const MT_PHRASES = [
   { re: /это имеет смысл/i, hint: "«это имеет смысл» → калька it makes sense, живее «это логично / понятно»", hintEn: "“это имеет смысл” → calque of it makes sense, more alive “это логично / понятно”" },
   { re: /о мой бог/i, hint: "«о мой бог» → калька oh my god, обычно «боже мой / господи»", hintEn: "“о мой бог” → calque of oh my god, usually “боже мой / господи”" },
   { re: /в конце дня/i, hint: "«в конце дня» → калька at the end of the day, обычно «в итоге»", hintEn: "“в конце дня” → calque of at the end of the day, usually “в итоге”" },
-  { re: /ты (же )?знаешь,/i, compl: /ты (же )?знаешь,\s*(кто|что|как|где|куда|откуда|почему|зачем|сколько|насколько|ли|како|че[йяё]|котор)/i, hint: "«ты знаешь, ...» → мусор you know, живой обычно выкидывает", hintEn: "“ты знаешь, ...” → filler you know, a human usually drops it" },
   { re: /я имею в виду/i, hint: "«я имею в виду» → частое I mean, проверьте — не через каждую реплику ли", hintEn: "“я имею в виду” → frequent I mean, check it is not in every other line" },
   { re: /сделай это/i, hint: "«сделай это» → калька do it, обычно «давай / сделай так»", hintEn: "“сделай это” → calque of do it, usually “давай / сделай так”" },
+  { re: /,[ \u00a0]*Я(?![А-Яа-яЁёA-Za-z])|[а-яё]\s+Я(?![А-Яа-яЁёA-Za-z])/, hint: "«Я» с заглавной посреди фразы → машинный след (живой пишет «я»)", hintEn: "capital “Я” mid-sentence → machine footprint (a live translator writes “я”)" },
 ];
-const MT_VY_RE = /\b(вы|вам|вас|вами|ваш|ваша|ваше|ваши|вашего|вашей|вашим|вашими)\b/gi;
-const MT_TY_RE = /\b(ты|тебя|тебе|тобой|тобою|твой|твоя|твоё|твои|твоего|твоей|твоим)\b/gi;
+// \b не работает с кириллицей (для него она «не-слово», границы нет):
+// свои границы в стиле SLANG_RE — ведущий символ едим, хвост — lookahead,
+// чтобы подряд идущие совпадения при подсчёте через match не терялись.
+const WB_LEAD = "(^|[^А-Яа-яЁёA-Za-z])", WB_TAIL = "(?![А-Яа-яЁёA-Za-z])";
+const MT_VY_RE = new RegExp(WB_LEAD + "(вы|вам|вас|вами|ваш|ваша|ваше|ваши|вашего|вашей|вашим|вашими)" + WB_TAIL, "gi");
+const MT_TY_RE = new RegExp(WB_LEAD + "(ты|тебя|тебе|тобой|тобою|твой|твоя|твоё|твои|твоего|твоей|твоим)" + WB_TAIL, "gi");
+const MINE_RE = new RegExp(WB_LEAD + "(мой|моя|моё|мои|моего|моей|моим|моими)" + WB_TAIL, "i");
 function sdhOf(f) {
   let n = 0;
   const ex = [];
@@ -221,8 +372,9 @@ function sdhOf(f) {
   const pct = f.cues.length ? n / f.cues.length : 0;
   return { n, pct, ex, verdict: pct >= 0.08 ? t("sdhYes") : pct >= 0.03 ? t("sdhSome") : t("sdhClean") };
 }
-// Повтор внутри одной реплики — след расшифровки дубляжа/транскрипта:
-// «Тяни! Тяни! Тяни!», «Лицо. Лицо. Лицо.» Живой переводчик так не пишет.
+// Повтор внутри одной реплики («Тяни! Тяни! Тяни!», «Да-да-да!») — голос
+// персонажа, а не дефект перевода: только считаем для показа и исключаем
+// такие отрезки из знаменателя покрытия (сжавший повторы покрытие не теряет).
 function isRepeatCue(t) {
   const s = String(t || "").trim();
   if (!s) return false;
@@ -250,9 +402,16 @@ function garbageOf(f) {
   const latEx = [], capsEx = [];
   let unclosed = 0;
   const unEx = [];
+  let untr = 0;
+  const untrEx = [];
   let tags = 0;
   for (const c of f.cues) {
     const t = String(c.text || "");
+    // реплика почти без кириллицы — не переведена вовсе (считаем отдельно
+    // и строже, чем вкрапления: бренд в русском тексте ≠ неперевод)
+    const lets = (t.match(/[А-Яа-яЁёA-Za-z]/g) || []).length;
+    const cyr = (t.match(/[А-Яа-яЁё]/g) || []).length;
+    if (lets >= 4 && cyr / lets < 0.3) { untr++; if (untrEx.length < 2) untrEx.push({ t, c }); continue; }
     if (/[A-Za-z]{4,}/.test(t)) { latin++; if (latEx.length < 2) latEx.push({ t, c }); }
     const letters = (t.match(/[А-Яа-яЁёA-Za-z]/g) || []).length;
     const up = (t.match(/[А-ЯЁA-Z]/g) || []).length;
@@ -268,7 +427,11 @@ function garbageOf(f) {
     if (/<[^>]+>/.test(noFmt) || /\\N/.test(t) || /\{[^}]*\\/.test(t)) tags++;
   }
   const rep = repeatOf(f);
-  return { latin, latinPct: f.cues.length ? latin / f.cues.length : 0, latEx, caps, capsPct: f.cues.length ? caps / f.cues.length : 0, capsEx, unclosed, unEx, tags, rep };
+  const w1 = Math.max(1, f.tech.totalWords), c1 = Math.max(1, f.cues.length);
+  return { latin, latinPct: f.cues.length ? latin / f.cues.length : 0, latinPer1000: (latin / w1) * 1000, latEx,
+    untr, untrPer1000: (untr / c1) * 1000, untrEx,
+    caps, capsPct: f.cues.length ? caps / f.cues.length : 0, capsEx,
+    unclosed, unclosedPer1000: (unclosed / c1) * 1000, unEx, tags, tagsPer1000: (tags / c1) * 1000, rep };
 }
 function formalOf(f) {
   let hits = 0;
@@ -284,6 +447,8 @@ function formalOf(f) {
   return { hits, per1000, ex };
 }
 // Автоперевод: ищем машинный след. Возвращает очки 0..~7 и флаг isMT.
+// Междометия («хм») и повторы речи персонажа сюда не входят: это голос героя,
+// а не след машины, — они только считаются для показа, в очки не идут.
 function mtOf(f, original, acc) {
   const n = Math.max(1, f.cues.length);
   let speaker = 0; const speakerEx = [];
@@ -301,11 +466,9 @@ function mtOf(f, original, acc) {
     const tyM = t.match(MT_TY_RE); if (tyM) ty += tyM.length;
     if (/\.\.\./.test(t)) dots++;
     if (/(^|\s)--(\s|$)/.test(t)) ddash++;
-    if (/\b(мой|моя|моё|мои|моего|моей|моим|моими)\b/i.test(t)) mine++;
+    if (MINE_RE.test(t)) mine++;
     for (const p of MT_PHRASES) {
       if (!p.re.test(t) || phraseSeen.has(p.hint)) continue;
-      // придаточное-дополнение («ты знаешь, кто я») — содержание, а не мусорный you know
-      if (p.compl && p.compl.test(t)) continue;
       phraseSeen.add(p.hint);
       if (phraseHits.length < 3) phraseHits.push({ t, c, hint: pick({ ru: p.hint, en: p.hintEn }) });
     }
@@ -321,8 +484,6 @@ function mtOf(f, original, acc) {
   }
   let score = 0;
   if (speaker > 0) score += speaker >= 3 ? 2 : 1;
-  if (interj / n > 0.03) score += 1;
-  else if (interj > 0) score += 0.5;
   if (vyShare > 0.85) score += 1;
   if (phraseHits.length) score += Math.min(2, phraseHits.length * 0.7);
   if (dots / n > 0.1 || ddash / n > 0.1) score += 0.5;
@@ -332,16 +493,22 @@ function mtOf(f, original, acc) {
   const verdict = score >= 3 ? t("mtHigh") : score >= 1.5 ? t("mtMid") : t("mtClean");
   return { score, verdict, isMT: score >= 3, speaker, speakerEx, interj, interjPct: interj / n, vy, ty, vyShare, dots, ddash, phraseHits, mirror };
 }
-// рассинхрон: медианное смещение стартов файла от медианы отрезка
-function syncOf(pool, groups) {
+// рассинхрон после компенсации сдвига: медиана остатка + разброс (MAD).
+// Группы уже в сдвинутом времени; здесь меряем, что осталось после выравнивания.
+// Сдвиг релиза (shifts) — не штрафуем, показываем отдельно как информацию.
+function syncOf(pool, groups, shifts) {
   const offs = {};
   pool.forEach((f) => { offs[f.id] = []; });
+  const shOf = (fid) => (shifts && shifts[fid]) || 0;
   for (const g of groups) {
     if (g.items.length < 2) continue;
-    const starts = g.items.map((it) => Math.min(it.c.startMs, it.c.endMs)).sort((a, b) => a - b);
-    const med = starts[starts.length >> 1];
-    for (const it of g.items) {
-      if (offs[it.f]) offs[it.f].push(Math.min(it.c.startMs, it.c.endMs) - med);
+    const starts = g.items.map((it) => {
+      const sh = shOf(it.f);
+      return { t: Math.min(it.c.startMs, it.c.endMs) + sh, f: it.f };
+    }).sort((a, b) => a.t - b.t);
+    const med = starts[starts.length >> 1].t;
+    for (const s of starts) {
+      if (offs[s.f]) offs[s.f].push(s.t - med);
     }
   }
   const out = {};
@@ -349,27 +516,28 @@ function syncOf(pool, groups) {
     const a = offs[f.id] || [];
     const med = a.length ? MED(a) : 0;
     const mad = a.length ? MED(a.map((v) => Math.abs(v - med))) : 0;
-    out[f.id] = { med, mad, n: a.length };
+    out[f.id] = { med, mad, n: a.length, shift: shOf(f.id) };
   }
   return out;
 }
-// длина перевода vs оригинала + кальки по словарю идиом
-function accuracyOf(f, original) {
+// длина перевода vs оригинала + кальки по словарю идиом (со сдвигом релиза)
+function accuracyOf(f, original, shift) {
   if (!original || !original.cues.length) return null;
+  const sh = shift || 0;
   const oSorted = [...original.cues].sort((a, b) => a.startMs - b.startMs);
-  const fSorted = [...f.cues].sort((a, b) => Math.min(a.startMs, a.endMs) - Math.min(b.startMs, b.endMs));
+  const fSorted = [...f.cues].sort((a, b) => (Math.min(a.startMs, a.endMs) + sh) - (Math.min(b.startMs, b.endMs) + sh));
   const ratios = [];
   const extr = [];
   const calques = [];
   let p = 0;
   for (const oc of oSorted) {
     const s = Math.min(oc.startMs, oc.endMs) - EPS_MS, e = Math.max(oc.startMs, oc.endMs) + EPS_MS;
-    while (p < fSorted.length && Math.max(fSorted[p].startMs, fSorted[p].endMs) < s) p++;
+    while (p < fSorted.length && Math.max(fSorted[p].startMs, fSorted[p].endMs) + sh < s) p++;
     const mine = [];
     for (let k = p; k < fSorted.length; k++) {
       const c = fSorted[k];
-      if (Math.min(c.startMs, c.endMs) > e) break;
-      if (Math.max(c.startMs, c.endMs) >= s) mine.push(c);
+      if (Math.min(c.startMs, c.endMs) + sh > e) break;
+      if (Math.max(c.startMs, c.endMs) + sh >= s) mine.push(c);
     }
     if (!mine.length) continue;
     const ot = String(oc.text || "").replace(/\s+/g, " ").trim();
@@ -396,10 +564,12 @@ const ISSUE_KEY = [
   [/^(Полнота:|Completeness:)/, "full"],
   [/^(SDH-версия|Примесь SDH|SDH version|Traces of SDH)/, "sdh"],
   [/^(Синхрон|Sync)/, "sync"],
-  [/^(Непереведённые|Капс:|Оборванные|Остатки тегов|Untranslated|Caps:|Unclosed|Leftover tags)/, "trash"],
+  [/^(Непереведённые|Капс:|Оборванные|Остатки тегов|Числа:|Имена:|Untranslated|Caps:|Unclosed|Leftover tags|Numbers:|Names:)/, "trash"],
   [/^(Машинный стиль|Канцелярит:|Тяжёлые реплики|Machine-like style|Officialese:|Heavy lines)/, "nat"],
   [/^(Повторы|Repeats)/, "trash"],
   [/^(Хвост|Tail)/, "sync"],
+  [/^(Сдвиг релиза|Release shift)/, "sync"],
+  [/^(Заканчивается|Ends)/, "full"],
   [/^(Потери\/отсебятина|Подозрительно короткие|Калька:|Losses\/added text|Suspiciously short|Calque:)/, "acc"],
   [/^(Автоперевод|Дословный|Все на «вы»|Спикеры:|Междометия-мусор|Зеркало оригинала|Auto-translation|Word-for-word|Everyone addressed|Speaker labels|Filler junk|Literal footprint|Mirror of the original)/, "mt"],
 ];
@@ -548,58 +718,241 @@ function polishOf(r) {
   if (q) {
     p += -(q.garbage.latin + q.garbage.caps + q.garbage.unclosed) * 0.2 - q.garbage.tags * 0.15;
     p += -q.formal.hits * 0.15;
-    p += -(q.mt.speaker * 0.3 + q.mt.interj * 0.3 + q.mt.phraseHits.length * 0.2);
+    p += -(q.mt.speaker * 0.3 + q.mt.phraseHits.length * 0.2);
     p += -(q.acc ? q.acc.extrShare * 2 : 0);
   }
   return Math.round(p * 100) / 100;
 }
-function qualityOf(pool, groups, original) {
-  const sync = syncOf(pool, groups);
-  const medCues = MED(pool.map((f) => f.cues.length)) || 1;
+/* ---------- числительные словами → цифры (иначе «четырнадцать» = потеря «14») ---------- */
+// Писать числа словом («Пациент номер четырнадцать») — часто лучший стиль,
+// а не пропуск. Поэтому перед сравнением сводим цифры и слова к значениям.
+// Составные («сто двадцать три» = 143) разбираем сложением, «тысяча» — множитель.
+const NUMW_RU = {
+  ноль: 0, один: 1, одна: 1, одно: 1, одного: 1, одной: 1, одному: 1, одним: 1,
+  два: 2, две: 2, двух: 2, три: 3, трех: 3, четыре: 4, четырех: 4,
+  пять: 5, пяти: 5, шесть: 6, шести: 6, семь: 7, семи: 7, восемь: 8, восьми: 8,
+  девять: 9, девяти: 9, десять: 10, десяти: 10, одиннадцать: 11, двенадцать: 12,
+  тринадцать: 13, четырнадцать: 14, пятнадцать: 15, шестнадцать: 16,
+  семнадцать: 17, восемнадцать: 18, девятнадцать: 19, двадцать: 20, двадцати: 20,
+  тридцать: 30, тридцати: 30, сорок: 40, сорока: 40, пятьдесят: 50, пятидесяти: 50,
+  шестьдесят: 60, шестидесяти: 60, семьдесят: 70, семидесяти: 70,
+  восемьдесят: 80, восьмидесяти: 80, девяносто: 90,
+  сто: 100, ста: 100, двести: 200, двухсот: 200, триста: 300, трехсот: 300,
+  четыреста: 400, четырехсот: 400, пятьсот: 500, пятисот: 500, шестьсот: 600,
+  шестисот: 600, семьсот: 700, семисот: 700, восемьсот: 800, восьмисот: 800,
+  девятьсот: 900, девятисот: 900,
+  тысяча: 1000, тысячи: 1000, тысяч: 1000, миллион: 1000000, миллиона: 1000000, миллионов: 1000000,
+};
+const NUMW_EN = {
+  zero: 0, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8,
+  nine: 9, ten: 10, eleven: 11, twelve: 12, thirteen: 13, fourteen: 14, fifteen: 15,
+  sixteen: 16, seventeen: 17, eighteen: 18, nineteen: 19, twenty: 20, thirty: 30,
+  forty: 40, fifty: 50, sixty: 60, seventy: 70, eighty: 80, ninety: 90,
+  hundred: 100, thousand: 1000, million: 1000000,
+};
+function wordNumsOf(txt) {
+  const out = new Set();
+  let total = 0, cur = 0, inRun = false;
+  const flush = () => { if (inRun) { out.add(String(total + cur)); total = 0; cur = 0; inRun = false; } };
+  for (const tok of String(txt || "").toLowerCase().replace(/ё/g, "е").split(/[^а-яa-z]+/)) {
+    if (!tok) continue;
+    const v = Object.prototype.hasOwnProperty.call(NUMW_RU, tok) ? NUMW_RU[tok]
+      : Object.prototype.hasOwnProperty.call(NUMW_EN, tok) ? NUMW_EN[tok] : undefined;
+    if (v === undefined) { flush(); continue; }
+    inRun = true;
+    if (v >= 1000) { cur = (cur || 1) * v; total += cur; cur = 0; }
+    else cur += v;
+  }
+  flush();
+  return out;
+}
+// все числа текста как значения-строки: цифры («14», «14.5») + слова («четырнадцать» → «14»)
+function numsOfText(txt) {
+  const out = wordNumsOf(txt);
+  for (const m of String(txt || "").match(/-?\d+(?:[.,]\d+)?/g) || []) out.add(String(parseFloat(m.replace(/,/g, "."))));
+  return out;
+}
+/* ---------- числа и имена: потерялись или нет (пул-относительно) ---------- */
+// Без оригинала прямо не проверить, поэтому честный прокси: в каждом отрезке
+// собираем числа и имена, которые есть у большинства файлов. Кто потерял то,
+// что есть у остальных, — тому минус. Числа с оригиналом сверяем напрямую
+// (цифры универсальны), имена — только между переводами (транслитерация разная).
+// Первое слово реплики из имён исключаем (заглавная по позиции, не по смыслу).
+function numbersNamesOf(pool, contentGroups, original, shifts, dupPairs) {
+  const NAME_RE = /[А-ЯЁA-Z][а-яёa-z]{2,}(?:-[А-ЯЁA-Z][а-яёa-z]{2,})?/g;
+  const namesOfText = (txt) => {
+    const out = [];
+    for (const line of String(txt || "").split("\n")) {
+      const re = new RegExp(NAME_RE.source, "g");
+      let m;
+      while ((m = re.exec(line))) {
+        const w = m[0];
+        const before = line.slice(0, m.index);
+        // заглавная по позиции, не имя: начало строки/реплики (в т.ч. после
+        // тире «— Нет, ...») или начало предложения (после . ! ? …).
+        if (/^[^A-Za-zА-Яа-яЁё]*$/.test(before)) continue;
+        if (/[.!?…]["»)'\s]*$/.test(before)) continue;
+        out.push(w);
+      }
+    }
+    return out;
+  };
+  const R = {};
+  for (const f of pool) R[f.id] = { numMiss: 0, numTotal: 0, nameMiss: 0, nameTotal: 0, numEx: "", nameEx: "" };
+  // канонические голоса: дубли сливаются в один (файлы уже смёрджены по id)
+  const canon = {};
+  for (const f of pool) canon[f.id] = f.id;
+  for (const [a, b] of dupPairs || []) {
+    if (!(a in canon) || !(b in canon)) continue;
+    const c = canon[a] < canon[b] ? canon[a] : canon[b];
+    for (const k in canon) if (canon[k] === canon[a] || canon[k] === canon[b]) canon[k] = c;
+  }
+  // карта оригинала: числа по отрезкам (если есть)
+  const origNumsByGroup = new Map();
+  if (original && original.cues.length) {
+    for (const g of contentGroups) {
+      const set = new Set();
+      for (const it of g.items) {
+        if (it.f !== original.id) continue;
+        for (const x of numsOfText(it.c.text)) set.add(x);
+      }
+      if (set.size) origNumsByGroup.set(g.id, set);
+    }
+  }
+  for (const g of contentGroups) {
+    const present = pool.filter((f) => g.items.some((it) => it.f === f.id));
+    if (present.length < 2) continue;
+    // один перевод = один голос: версии-дубли (VTT-вычистка из того же SDH)
+    // голосуют объединённым множеством, иначе сдвоенный текст сам решает
+    // большинство (3 голоса из 5 при двух одинаковых — не большинство).
+    const vSeen = new Set(), voters = [], members = {};
+    for (const f of present) {
+      const c = canon[f.id];
+      if (!vSeen.has(c)) { vSeen.add(c); voters.push(c); members[c] = []; }
+      members[c].push(f);
+    }
+    const numCount = {}, nameCount = {};
+    const perVoter = {};
+    for (const c of voters) {
+      const nums = new Set(), names = new Set();
+      for (const f of members[c]) {
+        const txt = g.items.filter((it) => it.f === f.id).map((it) => it.c.text).join("\n");
+        numsOfText(txt).forEach((x) => nums.add(x));
+        namesOfText(txt).forEach((x) => names.add(x));
+      }
+      perVoter[c] = { nums, names };
+      nums.forEach((x) => { numCount[x] = (numCount[x] || 0) + 1; });
+      names.forEach((x) => { nameCount[x] = (nameCount[x] || 0) + 1; });
+    }
+    const need = Math.floor(voters.length / 2) + 1;
+    const majNums = Object.keys(numCount).filter((x) => numCount[x] >= need);
+    // имена — то же большинство: разнобой (транслитерация «Витабикс»/Weetabix,
+    // морфология «Дугласа»/«дугласова пихта») просто не входит в счёт —
+    // наказываем только потерю общепризнанного, а не выбор написания.
+    // Шум давят исключения позиции (начало строки/предложения), порог
+    // выборки (≥3) и порог доли (>0.25), а не подгонка кворума.
+    const majNames = Object.keys(nameCount).filter((x) => nameCount[x] >= need);
+    const oNums = origNumsByGroup.get(g.id);
+    for (const c of voters) {
+      const pf = perVoter[c];
+      const checkNums = oNums && oNums.size ? [...oNums] : majNums;
+      const missN = checkNums.filter((x) => !pf.nums.has(x));
+      const missNa = majNames.filter((x) => !pf.names.has(x));
+      for (const f of members[c]) {
+        const r = R[f.id];
+        r.numTotal += checkNums.length; r.numMiss += missN.length;
+        r.nameTotal += majNames.length; r.nameMiss += missNa.length;
+        if (missN.length && !r.numEx) r.numEx = missN[0];
+        if (missNa.length && !r.nameEx) r.nameEx = missNa[0];
+      }
+    }
+  }
+  for (const f of pool) {
+    const r = R[f.id];
+    r.numRate = r.numTotal ? r.numMiss / r.numTotal : 0;
+    r.nameRate = r.nameTotal ? r.nameMiss / r.nameTotal : 0;
+  }
+  return R;
+}
+function qualityOf(pool, groups, original, shifts, covW) {
+  const sync = syncOf(pool, groups, shifts);
   const medWords = MED(pool.map((f) => f.tech.totalWords)) || 1;
-  const minEnd = Math.min(...pool.map((f) => f.tech.lastEndMs));
+  const shOf = (fid) => (shifts && shifts[fid]) || 0;
+  // хвост — от медианного конца: один короткий файл не должен наказывать полные.
+  const endsSorted = pool.map((f) => f.tech.lastEndMs + shOf(f.id)).sort((a, b) => a - b);
+  const medEnd = MED(endsSorted) || 0;
+  // разброс остатка: штрафуем только выброса — файл заметно хуже самого
+  // ровного в пуле. Если весь пул «плывёт» одинаково, виноватых нет:
+  // сравнивать не с чем (цифры всё равно видны в строке).
+  const madPool = pool.map((x) => (sync[x.id] || { mad: 0 }).mad).filter((m) => m > 0);
+  const madMin = madPool.length ? Math.min(...madPool) : 0;
+  const contentGroups = groups.filter((g) => !g.items.every((it) => (typeof isRepeatCue === "function" ? isRepeatCue(it.c.text) : false)));
+  // дубли одного перевода: большинство реплик совпадает (jacc ≥ 0.5)
+  // И пара резко выше фона пула (>1.5× медианы всех пар) — иначе любым
+  // двум похожим переводам приписали бы общее авторство.
+  // Один перевод = один голос в числах/именах, иначе дубль сам решает большинство.
+  const pairJ = [];
+  for (let i = 0; i < pool.length; i++) for (let j = i + 1; j < pool.length; j++) {
+    try { const v = versionPair(pool[i], pool[j], groups); if (v && v.jacc > 0) pairJ.push({ a: pool[i].id, b: pool[j].id, j: v.jacc }); } catch (e) {}
+  }
+  const medJ = MED(pairJ.map((p) => p.j).sort((x, y) => x - y)) || 0;
+  const dupPairs = pairJ.filter((p) => p.j >= 0.5 && p.j > 1.5 * medJ).map((p) => [p.a, p.b]);
+  const nn = numbersNamesOf(pool, contentGroups.length ? contentGroups : groups, original, shifts, dupPairs);
   const Q = {};
   for (const f of pool) {
     const issues = [];
     let q = 10;
-    // 1. полнота
-    const rc = f.cues.length / medCues, rw = f.tech.totalWords / medWords;
+    // 1. полнота — по словам: покрытие диалога + объём против медианы.
+    // Число реплик (rc) в формуле больше не участвует: нарезку не поощряем.
+    const rw = f.tech.totalWords / medWords;
+    const cov = covW && covW[f.id] != null ? covW[f.id] : 1;
     let fullNote = t("fullOk");
-    if (rc < 0.75 || rw < 0.7) { fullNote = t("fullCut", { p: Math.round(rc * 100) }); q -= 2; issues.push({ l: "bad", t: t("issFullCut", { n: f.cues.length, m: Math.round(medCues) }) }); }
-    else if (rc > 1.3 || rw > 1.4) { fullNote = t("fullFat", { p: Math.round(rc * 100) }); q -= 1.5; issues.push({ l: "warn", t: t("issFullFat", { n: f.cues.length, m: Math.round(medCues) }) }); }
+    if (cov < 0.85) { fullNote = t("fullCutW", { p: Math.round(cov * 100) }); q -= Math.min(6, (1 - cov) * 6 + (cov < 0.5 ? 1 : 0)); issues.push({ l: cov < 0.6 ? "bad" : "warn", t: t("issFullCutW", { p: Math.round(cov * 100) }) }); }
+    else if (cov < 0.95) { fullNote = t("fullCutW", { p: Math.round(cov * 100) }); q -= (1 - cov) * 6; issues.push({ l: "warn", t: t("issFullCutW", { p: Math.round(cov * 100) }) }); }
+    else if (rw > 1.4) { fullNote = t("fullFat", { p: Math.round(rw * 100) }); q -= 1.5; issues.push({ l: "warn", t: t("issFullFat", { n: f.tech.totalWords, m: Math.round(medWords) }) }); }
     // 2. SDH
     const sdh = sdhOf(f);
     if (sdh.verdict === t("sdhYes")) { q -= 2; issues.push({ l: "bad", t: t("issSdh", { p: Math.round(sdh.pct * 100) }) }); }
     else if (sdh.verdict !== t("sdhClean")) { q -= 1; issues.push({ l: "warn", t: t("issSdhSome", { p: Math.round(sdh.pct * 100) }) }); }
-    // 3. синхрон
-    const sy = sync[f.id] || { med: 0, mad: 0 };
+    // 3. синхрон: группы уже выровнены сдвигом релиза; med — остаток после
+    // выравнивания, mad — разброс. Сам сдвиг — информация, а не штраф.
+    const sy = sync[f.id] || { med: 0, mad: 0, shift: 0 };
     let syncNote = t("syncOk");
+    const shiftS = sy.shift ? (sy.shift / 1000).toFixed(1) : null;
     if (Math.abs(sy.med) > 2000) { syncNote = t("syncOff", { s: (sy.med / 1000).toFixed(1) }); q -= 3; issues.push({ l: "bad", t: t("issSyncOff", { s: (sy.med / 1000).toFixed(1) }) }); }
     else if (Math.abs(sy.med) > 800) { syncNote = t("syncShift", { s: (sy.med / 1000).toFixed(1) }); q -= 1.5; issues.push({ l: "warn", t: t("issSyncShift", { s: (sy.med / 1000).toFixed(1) }) }); }
-    if (sy.mad > 800) { q -= 1; issues.push({ l: "warn", t: t("issSyncMad", { s: (sy.mad / 1000).toFixed(1) }) }); }
-    // хвост: файл заканчивается заметно позже остальных — лишний хвост/уплывший синхрон.
-    // Симметрию медианного сдвига (при 2 файлах оба «уехали» одинаково) это разрывает:
-    // виноват именно тот, кто висит дольше.
-    const lateBy = f.tech.lastEndMs - minEnd;
+    const madOut = sy.mad > 800 && sy.mad > 1.5 * madMin && sy.mad > madMin + 800;
+    if (madOut) { q -= 1; issues.push({ l: "warn", t: t("issSyncMad", { s: (sy.mad / 1000).toFixed(1) }) }); }
+    else if (sy.mad > 800) issues.push({ l: "warn", t: t("issSyncPack", { s: (sy.mad / 1000).toFixed(1) }) });
+    if (shiftS) issues.push({ l: "warn", t: t("issShiftInfo", { s: shiftS }) });
+    // хвост считаем от медианы в выровненном времени: виноват именно тот,
+    // кто висит дольше остальных. Ранний конец — инфо без штрафа (слова уже в покрытии).
+    const lateBy = (f.tech.lastEndMs + shOf(f.id)) - medEnd;
     if (lateBy > 600000) { q -= 2; issues.push({ l: "bad", t: t("issTail", { m: (Math.round(lateBy / 6000) / 10).toString() }) }); }
     else if (lateBy > 180000) { q -= 1; issues.push({ l: "warn", t: t("issTail", { m: (Math.round(lateBy / 6000) / 10).toString() }) }); }
-    // 4-5. мусор и естественность
+    const earlyBy = medEnd - (f.tech.lastEndMs + shOf(f.id));
+    if (earlyBy > 180000) issues.push({ l: "warn", t: t("issEarlyEnd", { m: (Math.round(earlyBy / 6000) / 10).toString() }) });
+    // 4-5. мусор и естественность — честные прокси на 1000 (слов/реплик),
+    // а не штуки: размер файла на норму не влияет.
     const g = garbageOf(f);
-    if (g.latinPct > 0.03) { q -= Math.min(2, g.latinPct * 40); issues.push({ l: g.latinPct > 0.08 ? "bad" : "warn", t: t("issLatin", { n: g.latin, p: Math.round(g.latinPct * 100), ex: g.latEx[0] ? g.latEx[0].t.slice(0, 60) : "" }) }); }
+    if (g.latinPer1000 > 8) { q -= Math.min(2, g.latinPer1000 / 20); issues.push({ l: g.latinPer1000 > 20 ? "bad" : "warn", t: t("issLatin", { n: g.latin, p: Math.round(g.latinPct * 100), ex: g.latEx[0] ? g.latEx[0].t.slice(0, 60) : "" }) }); }
+    if (g.untrPer1000 > 2) { q -= Math.min(2, g.untrPer1000 / 12); issues.push({ l: g.untrPer1000 > 10 ? "bad" : "warn", t: t("issUntr", { n: g.untr, ex: g.untrEx[0] ? g.untrEx[0].t.slice(0, 60) : "" }) }); }
     if (g.capsPct > 0.05) { q -= 1; issues.push({ l: "warn", t: t("issCaps", { n: g.caps }) }); }
-    if (g.unclosed) { q -= Math.min(1.5, (g.unclosed / Math.max(1, f.cues.length)) * 50); issues.push({ l: "warn", t: t("issUnclosed", { n: g.unclosed }) }); }
-    if (g.tags) { q -= 0.5; issues.push({ l: "warn", t: t("issTags", { n: g.tags }) }); }
-    // повторы дубляжа: «Тяни! Тяни! Тяни!» — живой перевод так не пишет
-    const rp = g.rep || { n: 0, pct: 0, ex: [] };
-    if (rp.pct > 0.03) { q -= 2; issues.push({ l: "bad", t: t("issRepeat", { n: rp.n, p: Math.round(rp.pct * 100), ex: rp.ex.length ? rp.ex[0].t.slice(0, 60) : "" }) }); }
-    else if (rp.pct > 0.01 || rp.n >= 3) { q -= 1; issues.push({ l: "warn", t: t("issRepeat", { n: rp.n, p: Math.round(rp.pct * 100), ex: rp.ex.length ? rp.ex[0].t.slice(0, 60) : "" }) }); }
+    if (g.unclosedPer1000 > 2) { q -= Math.min(1.5, g.unclosedPer1000 / 10); issues.push({ l: g.unclosedPer1000 > 8 ? "bad" : "warn", t: t("issUnclosed", { n: g.unclosed }) }); }
+    if (g.tagsPer1000 > 2) { q -= 0.5; issues.push({ l: "warn", t: t("issTags", { n: g.tags }) }); }
+    // повторы речи («Тяни! Тяни!», «Да-да-да!») — голос персонажа: считаем для
+    // показа в строке мусора, но не штрафуем (см. Инфо).
     const fm = formalOf(f);
     if (fm.per1000 >= 5) { q -= 2; issues.push({ l: "bad", t: t("issFormalBad", { n: fm.hits, ex: fm.ex.map((x) => x.hint).slice(0, 2).join("; ") }) }); }
     else if (fm.per1000 >= 2) { q -= 1; issues.push({ l: "warn", t: t("issFormalWarn", { n: fm.hits, ex: fm.ex.map((x) => x.hint).slice(0, 2).join("; ") }) }); }
     const avgW = f.cues.length ? f.tech.totalWords / f.cues.length : 0;
     if (avgW > 18) { q -= 1; issues.push({ l: "warn", t: t("issHeavy", { a: avgW.toFixed(1) }) }); }
-    // 6. точность (если есть оригинал)
-    const acc = accuracyOf(f, original);
+    // числа и имена: потерял то, что есть у остальных, — минус
+    const rnn = nn[f.id];
+    if (rnn && rnn.numTotal >= 3 && rnn.numRate > 0.2) { const pen = Math.min(1.5, rnn.numRate * 3); q -= pen; issues.push({ l: rnn.numRate > 0.5 ? "bad" : "warn", t: t("issNumbers", { p: Math.round(rnn.numRate * 100), ex: rnn.numEx }) }); }
+    if (rnn && rnn.nameTotal >= 3 && rnn.nameRate > 0.25) { const pen = Math.min(1.5, rnn.nameRate * 2); q -= pen; issues.push({ l: rnn.nameRate > 0.5 ? "bad" : "warn", t: t("issNames", { p: Math.round(rnn.nameRate * 100), ex: rnn.nameEx }) }); }
+    // 6. точность (если есть оригинал; сдвиг релиза уже вычтен)
+    const acc = accuracyOf(f, original, shOf(f.id));
     if (acc) {
       if (acc.extrShare > 0.15) { q -= Math.min(2, acc.extrShare * 10); issues.push({ l: "bad", t: t("issExtrBad", { p: Math.round(acc.extrShare * 100) }) }); }
       else if (acc.extrShare > 0.07) { q -= 1; issues.push({ l: "warn", t: t("issExtrWarn", { p: Math.round(acc.extrShare * 100) }) }); }
@@ -608,15 +961,13 @@ function qualityOf(pool, groups, original) {
     // 7. автоперевод — машинный след. Штрафуем сильно, чтобы дословный не обгонял живого.
     const mt = mtOf(f, original, acc);
     if (mt.speaker > 0) { q -= mt.speaker >= 3 ? 2 : 1; issues.push({ l: mt.speaker >= 3 ? "bad" : "warn", t: t("issSpeaker", { n: mt.speaker, ex: mt.speakerEx.length ? t("issSpeakerEx", { ex: mt.speakerEx[0].t.slice(0, 60) }) : "" }) }); }
-    if (mt.interj / Math.max(1, f.cues.length) > 0.03) { q -= 1; issues.push({ l: "warn", t: t("issInterjMany", { n: mt.interj }) }); }
-    else if (mt.interj > 0) { q -= 0.5; issues.push({ l: "warn", t: t("issInterjFew", { n: mt.interj }) }); }
     if (mt.vyShare > 0.85) { q -= 1; issues.push({ l: "warn", t: t("issVy", { vy: mt.vy, ty: mt.ty }) }); }
     mt.phraseHits.slice(0, 2).forEach((p) => { q -= 0.7; issues.push({ l: "warn", t: t("issPhrase", { hint: p.hint, ex: p.t.slice(0, 70) }) }); });
     if (mt.mirror) { q -= 1; issues.push({ l: "warn", t: t("issMirror") }); }
     if (mt.isMT) { q -= 1.5; issues.push({ l: "bad", t: t("issMt", { s: mt.score, v: mt.verdict }) }); }
     q = Math.max(0, Math.min(10, Math.round(q * 10) / 10));
     issues.forEach((is) => { is.k = keyOfIssue(is.t); });
-    Q[f.id] = { q, issues, sdh, sync: sy, syncNote, garbage: g, formal: fm, acc, mt, fullNote, rc, rw };
+    Q[f.id] = { q, issues, sdh, sync: sy, syncNote, garbage: g, formal: fm, acc, mt, fullNote, rw, cov, nn: rnn };
   }
   return Q;
 }

@@ -38,7 +38,7 @@ header.top { position: sticky; top: 0; z-index: 40; border-bottom: 1px solid var
 .btn.big { min-height: 44px; padding: 0 28px; font-size: 14px; }
 .btn.ghost { background: transparent; }
 .btn.full { width: 100%; justify-content: center; min-height: 44px; font-size: 14px; }
-.runrow { display: flex; justify-content: center; margin: 20px 0 8px; }
+.runrow { display: flex; justify-content: center; align-items: center; gap: 12px; flex-wrap: wrap; margin: 20px 0 8px; }
 .runrow[hidden] { display: none; }
 
 /* hero */

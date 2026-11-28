@@ -300,23 +300,26 @@ function runCompare(scroll) {
     fail(t("errDiffMovies"));
     return;
   }
-  const groups = matchGroups(pool, S.original);
+  // сдвиг релиза: сначала выравниваем файлы друг под друга, потом всё меряем.
+  // Сдвиг — это релиз, а не качество: за него не штрафуем.
+  const shifts = estimateShifts(pool, S.original);
+  const groups = matchGroups(pool, S.original, shifts);
   // Отрезки, где есть только мусорные повторы («Тяни! Тяни! Тяни!») — не содержание:
   // файл, который правильно их выкинул, не должен терять покрытие.
   const hasRep = typeof isRepeatCue === "function" ? isRepeatCue : () => false;
   const contentGroups = groups.filter((g) => !g.items.every((it) => hasRep(it.c.text)));
-  const covDen = contentGroups.length || 1;
-  const cov = {};
-  for (const f of pool) {
-    cov[f.id] = contentGroups.filter((g) => g.items.some((it) => it.f === f.id)).length / covDen;
-  }
-  const qmap = qualityOf(pool, groups, S.original);
+  // покрытие — по словам: вес отрезка = медиана слов, файл получает min(свои, вес).
+  // Нарезку мельче не поощряем: слов от неё больше не становится.
+  const cov = coverageWordOf(pool, contentGroups);
+  const qmap = qualityOf(pool, groups, S.original, shifts, cov);
   const rows = pool.map((f) => {
-    const tech = scoreFile(f, cov[f.id] || 0);
+    const tech = scoreFile(f);
     const qual = qmap[f.id] ? qmap[f.id].q : tech;
-    // итог вместе: техника + смысл, а не что-то одно
-    const final = Math.round(((tech + qual) / 2) * 10) / 10;
-    return { f, coverage: cov[f.id] || 0, score: tech, qscore: qual, final, q: qmap[f.id], fine: 0 };
+    // два итога: техника (для перфекционистов) и зрительский (для рекомендации).
+    // Зрительский = 0.3*техника + 0.7*смысл, но не выше техники + 3:
+    // безупречно свёрстанная пустышка не должна обгонять живой перевод.
+    const viewer = viewerOf(tech, qual);
+    return { f, coverage: cov[f.id] != null ? cov[f.id] : 1, score: tech, qscore: qual, final: viewer, q: qmap[f.id], fine: 0 };
   });
   rows.forEach((r) => { try { r.fine = polishOf(r); } catch (e) { r.fine = 0; } });
   // порядок — по показанной оценке; при равной показанной решает polish
@@ -334,7 +337,7 @@ function runCompare(scroll) {
   }
   // report показываем ДО renderArticle: скрытому блоку clientWidth = 0 и canvas останется пустым
   $("report").hidden = false;
-  renderArticle(groups, rows, ver);
+  renderArticle(groups, rows, ver, shifts);
   $("btn-run").hidden = true; $("btn-reset").hidden = false;
   if (scroll !== false) $("report").scrollIntoView({ behavior: "smooth" });
 }
@@ -344,12 +347,12 @@ function textOf(group, fid) {
   return parts.join("\n");
 }
 
-function renderArticle(groups, rows, ver) {
+function renderArticle(groups, rows, ver, shifts) {
   const win = rows[0];
   const total = groups.length;
   const missingTotal = groups.filter((g) => rows.some((r) => !g.items.some((it) => it.f === r.f.id)) && g.items.length < rows.length + (S.original ? 1 : 0)).length;
   const date = new Date().toLocaleString(S.lang === "en" ? "en-US" : "ru-RU");
-  const covOrig = coverageVsOriginal(rows.map((r) => r.f), S.original);
+  const covOrig = coverageVsOriginal(rows.map((r) => r.f), S.original, shifts);
   const sec = (n) => '<a href="#sec' + n + '">' + esc(t("secWord", { n })) + "</a>";
 
   let h = "";
@@ -360,7 +363,7 @@ function renderArticle(groups, rows, ver) {
   if (skipW.length) h += '<p class="tiny err">' + esc(t("skipWrongNote", { names: skipW.map((f) => f.fileName).join("», «") })) + "</p>";
 
   h += '<div class="winner"><div class="winner-top"><span class="score ' + scoreCls(win.final) + '">' + win.final.toFixed(1) + "</span><b>" + esc(win.f.fileName) + "</b></div>";
-  h += '<div class="tiny winner-meta">' + esc(t("authorLabel", { a: authorFull(win.f) })) + " · " + esc(t("techSense", { t: win.score.toFixed(1), s: win.qscore.toFixed(1) })) + " · " + esc(t("coverageWord", { p: Math.round(win.coverage * 100) })) + "</div>";
+  h += '<div class="tiny winner-meta">' + esc(t("authorLabel", { a: authorFull(win.f) })) + " · " + esc(t("techSense", { t: win.score.toFixed(1), s: win.qscore.toFixed(1), v: win.final.toFixed(1) })) + " · " + esc(t("coverageWord", { p: Math.round(win.coverage * 100) })) + "</div>";
   const winBad = (win.q && win.q.issues.filter((x) => x.l === "bad") || []).slice(0, 2).map((x) => esc(x.t)).join(" ");
   h += '<p class="tiny" style="margin-top:6px">' + esc(t("whyFirst")) + (winBad ? esc(t("winAlso", { issues: winBad })) : "") + "</p>";
   if (win.q && win.q.mt && win.q.mt.isMT) {
@@ -387,17 +390,16 @@ function renderArticle(groups, rows, ver) {
   /* 1. коротко — карточками как в разделе 5 */
   h += '<h3 id="sec1">' + esc(t("sec1h")) + '</h3><div class="qgrid">';
   rows.forEach((r, i) => {
-    const missed = total - Math.round(r.coverage * total);
     h += '<div class="qcard' + (i === 0 ? " win" : "") + '"><div class="qcard-top"><span class="score ' + scoreCls(r.final) + '">' + r.final.toFixed(1) + "</span><h4>" + esc(r.f.fileName) + "</h4></div>";
-    h += '<div class="qscore">' + t("cardTechSense", { t: r.score.toFixed(1), s: r.qscore.toFixed(1) }) + "</div>";
+    h += '<div class="qscore">' + t("cardTechSense", { t: r.score.toFixed(1), s: r.qscore.toFixed(1), v: r.final.toFixed(1) }) + "</div>";
     h += '<div class="qrow">' + t("cardAuthor", { a: esc(authorFull(r.f)) }) + "</div>";
     // Стиль скрыт до доработки: h += '<div class="qrow">' + t("cardStyle", { s: t(styleOf(r.f, r.q)) }) + "</div>";
     if (r.q && r.q.mt) h += '<div class="qrow">' + t("cardMt", { v: (r.q.mt.isMT ? "⛔ " : "") + esc(r.q.mt.verdict) + (r.q.mt.isMT ? " (" + t("footprint") + " " + r.q.mt.score + ")" : "") }) + "</div>";
-    h += '<div class="qrow">' + t("cardCov", { p: Math.round(r.coverage * 100), m: missed, t: total, c: r.f.tech.avgCps.toFixed(1), h: r.f.tech.highCpsCount }) + "</div>";
+    h += '<div class="qrow">' + t("cardCov", { p: Math.round(r.coverage * 100), c: r.f.tech.avgCps.toFixed(1), h: r.f.tech.highCpsCount }) + "</div>";
     if (r.q) h += '<div class="qrow">' + t("cardSense", { sdh: esc(r.q.sdh.verdict), sy: esc(r.q.syncNote), fn: esc(r.q.fullNote) }) + "</div>";
     if (S.original && covOrig[r.f.id] != null) {
-      const om = S.original.cues.length - Math.round(covOrig[r.f.id] * S.original.cues.length);
-      h += '<div class="qrow">' + t("cardOrig", { m: om, n: S.original.cues.length }) + "</div>";
+      const oW = S.original.tech.totalWords, om = oW - Math.round(covOrig[r.f.id] * oW);
+      h += '<div class="qrow">' + t("cardOrig", { m: om, n: oW }) + "</div>";
     }
     h += "</div>";
   });
@@ -437,7 +439,7 @@ function renderArticle(groups, rows, ver) {
   h += '<h3 id="sec3">' + esc(t("sec3h")) + "</h3>";
   h += '<div class="scrollx"><table class="rep"><tr><th class="c-idx">№</th><th class="c-file">' + esc(t("thFile")) + "</th><th>" + esc(t("thSegs")) + "</th><th>" + esc(t("thMiss")) + "</th><th>" + esc(t("thCov")) + "</th></tr>";
   rows.forEach((r, i) => {
-    const has = Math.round(r.coverage * total), miss = total - has;
+    const has = groups.filter((g) => g.items.some((it) => it.f === r.f.id)).length, miss = total - has;
     h += '<tr' + (i === 0 ? ' class="win"' : "") + '><td class="num c-idx">' + (i + 1) + '</td><td class="c-file"><b>' + esc(r.f.fileName) + "</b><br><span class=\"tiny\">" + esc(t("authorLabel", { a: authorFull(r.f) })) + "</span></td>" +
       '<td class="num">' + has + " / " + total + "</td>" +
       '<td class="num">' + (miss === 0 ? '<span class="pill good">0</span>' : '<span class="pill ' + (miss > total * 0.15 ? "bad" : "warn") + '">' + miss + "</span>") + "</td>" +
@@ -447,14 +449,15 @@ function renderArticle(groups, rows, ver) {
   h += '<p class="tiny">' + esc(t("note3", { eps: EPS_MS })) + "</p>";
 
   if (S.original) {
-    h += "<p>" + t("origGaps", { n: S.original.cues.length }) + "</p>";
+    const oW2 = S.original.tech.totalWords;
+    h += "<p>" + t("origGaps", { n: oW2 }) + "</p>";
     h += '<div class="scrollx"><table class="rep"><tr><th class="c-idx">№</th><th class="c-file">' + esc(t("thFile")) + "</th><th>" + esc(t("thOrigCov")) + "</th><th>" + esc(t("thMiss")) + "</th><th>" + esc(t("thOrigCovP")) + "</th></tr>";
     rows.forEach((r, i) => {
       const c = covOrig[r.f.id] || 0;
-      const has = Math.round(c * S.original.cues.length), miss = S.original.cues.length - has;
+      const has = Math.round(c * oW2), miss = oW2 - has;
       h += '<tr' + (i === 0 ? ' class="win"' : "") + '><td class="num c-idx">' + (i + 1) + '</td><td class="c-file"><b>' + esc(r.f.fileName) + "</b><br><span class=\"tiny\">" + esc(t("authorLabel", { a: authorFull(r.f) })) + "</span></td>" +
-        '<td class="num">' + has + " / " + S.original.cues.length + "</td>" +
-        '<td class="num">' + (miss === 0 ? '<span class="pill good">0</span>' : '<span class="pill ' + (miss > S.original.cues.length * 0.15 ? "bad" : "warn") + '">' + miss + "</span>") + "</td>" +
+        '<td class="num">' + has + " / " + oW2 + "</td>" +
+        '<td class="num">' + (miss === 0 ? '<span class="pill good">0</span>' : '<span class="pill ' + (miss > oW2 * 0.15 ? "bad" : "warn") + '">' + miss + "</span>") + "</td>" +
         '<td class="num">' + Math.round(c * 100) + "%</td></tr>";
     });
     h += "</table></div>";
@@ -463,7 +466,7 @@ function renderArticle(groups, rows, ver) {
 
   /* 4. техника */
   h += '<h3 id="sec4">' + esc(t("sec4h")) + "</h3>";
-  h += '<div class="scrollx"><table class="rep"><tr><th class="c-idx">№</th><th class="c-file">' + esc(t("thFile")) + '</th><th>CPS &gt; 25</th><th>' + t("thLong") + "</th><th>" + esc(t("thOver")) + "</th><th>" + esc(t("thShort")) + "</th><th>" + esc(t("thTooLong")) + "</th><th>" + esc(t("thTop")) + "</th></tr>";
+  h += '<div class="scrollx"><table class="rep"><tr><th class="c-idx">№</th><th class="c-file">' + esc(t("thFile")) + '</th><th>CPS &gt; 25</th><th>' + t("thLong") + "</th><th>" + esc(t("thOver")) + "</th><th>" + esc(t("thShort")) + "</th><th>" + esc(t("thTooLong")) + "</th><th>" + esc(t("thAvgDur")) + "</th><th>" + esc(t("thTop")) + "</th></tr>";
   rows.forEach((r, i) => {
     const te = r.f.tech;
     h += '<tr' + (i === 0 ? ' class="win"' : "") + '><td class="num c-idx">' + (i + 1) + '</td>' +
@@ -473,6 +476,7 @@ function renderArticle(groups, rows, ver) {
       '<td class="num">' + te.overlapCount + "</td>" +
       '<td class="num">' + te.tooShortCount + "</td>" +
       '<td class="num">' + te.tooLongCount + "</td>" +
+      '<td class="num">' + (te.avgDurMs / 1000).toFixed(1) + (S.lang === "en" ? " s" : " с") + "</td>" +
       '<td class="num">' + (te.topCount || 0) + "</td></tr>";
   });
   h += "</table></div>";
@@ -490,15 +494,15 @@ function renderArticle(groups, rows, ver) {
     const w = (k) => (q.issues || []).filter((x) => x.k === k)
       .map((x) => "<br>" + (x.l === "bad" ? "⛔ " : "⚠️ ") + esc(x.t)).join("");
     h += '<div class="qcard' + (i === 0 ? " win" : "") + '"><div class="qcard-top"><span class="score ' + scoreCls(r.final) + '">' + r.final.toFixed(1) + "</span><h4>" + esc(f.fileName) + "</h4></div>";
-    h += '<div class="qscore">' + t("qscoreLine", { q: r.qscore.toFixed(1), s: r.score.toFixed(1) }) +
+    h += '<div class="qscore">' + t("qscoreLine", { q: r.qscore.toFixed(1), s: r.score.toFixed(1), v: r.final.toFixed(1) }) +
       (!q.issues.length ? esc(t("senseClean")) : "") + "</div>";
     // 1. полнота
-    h += '<div class="qrow">' + t("qFull", { n: f.cues.length, p: Math.round(q.rc * 100), w: f.tech.totalWords }) + w("full") + "</div>";
+    h += '<div class="qrow">' + t("qFull", { p: q.cov != null ? Math.round(q.cov * 100) : 100, w: f.tech.totalWords }) + w("full") + "</div>";
     // 2. SDH
     h += '<div class="qrow">' + t("qSdh", { v: esc(q.sdh.verdict), n: q.sdh.n, p: Math.round(q.sdh.pct * 100) }) +
       (q.sdh.ex.length ? t("qSdhEx", { ex: esc(q.sdh.ex[0].t.slice(0, 80)) }) : "") + "." + w("sdh") + "</div>";
     // 3. синхрон
-    h += '<div class="qrow">' + t("qSync", { med: (q.sync.med / 1000).toFixed(1), mad: (q.sync.mad / 1000).toFixed(1) }) + w("sync") + "</div>";
+    h += '<div class="qrow">' + t("qSync", { sh: ((q.sync.shift || 0) / 1000).toFixed(1), med: (q.sync.med / 1000).toFixed(1), mad: (q.sync.mad / 1000).toFixed(1) }) + w("sync") + "</div>";
     // 4. точность
     if (q.acc) {
       let acc = t("qAcc", { r: q.acc.medR.toFixed(2), p: Math.round(q.acc.extrShare * 100) });
