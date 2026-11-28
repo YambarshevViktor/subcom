@@ -274,14 +274,18 @@ function refreshMovieFlags() {
     if (avg[0] < 0.35) { pool[0].wrongMovie = true; pool[1].wrongMovie = true; }
     return;
   }
-  const sorted = [...avg].sort((a, b) => a - b);
-  const med = sorted.length % 2 ? sorted[sorted.length >> 1]
-    : (sorted[(sorted.length >> 1) - 1] + sorted[sorted.length >> 1]) / 2;
-  if (med < 0.5) return; // все между собой не похожи — решение примет runCompare
+  // Когерентность пула — по лучшей паре, а не по медиане. В кейсе «2 своих + 1 чужой»
+  // с полностью независимым чужим медиана avg встаёт на границу (~0.495) и гасит детект,
+  // хотя лучшая пара (~0.99) ясно показывает coherent-ядро. Если даже лучшая пара
+  // не похожа — пул намешан, решение примет runCompare.
+  let best = -Infinity;
+  for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) if (corr[i][j] > best) best = corr[i][j];
+  if (best < 0.5) return; // все между собой не похожи — решение примет runCompare
+  const maxAvg = Math.max(...avg);
   const medDur = MED(pool.map((f) => f.tech.durationMs)) || 1;
   pool.forEach((f, i) => {
     const durOff = Math.abs(f.tech.durationMs - medDur) / medDur;
-    if (avg[i] < 0.35 && med - avg[i] > 0.25) f.wrongMovie = true;
+    if (avg[i] < 0.35 && maxAvg - avg[i] > 0.25) f.wrongMovie = true;
     else if (avg[i] < 0.5 && durOff > 0.3) f.wrongMovie = true;
   });
   // защита от сноса большинства: чужих не может быть больше половины
