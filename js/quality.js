@@ -909,7 +909,7 @@ function qualityOf(pool, groups, original, shifts, covW) {
     let fullNote = t("fullOk");
     if (cov < 0.85) { fullNote = t("fullCutW", { p: Math.round(cov * 100) }); q -= Math.min(6, (1 - cov) * 6 + (cov < 0.5 ? 1 : 0)); issues.push({ l: cov < 0.6 ? "bad" : "warn", t: t("issFullCutW", { p: Math.round(cov * 100) }) }); }
     else if (cov < 0.95) { fullNote = t("fullCutW", { p: Math.round(cov * 100) }); q -= (1 - cov) * 6; issues.push({ l: "warn", t: t("issFullCutW", { p: Math.round(cov * 100) }) }); }
-    else if (rw > 1.4) { fullNote = t("fullFat", { p: Math.round(rw * 100) }); q -= 1.5; issues.push({ l: "warn", t: t("issFullFat", { n: f.tech.totalWords, m: Math.round(medWords) }) }); }
+    else if (rw > 1.4) { fullNote = t("fullFat", { p: Math.round(rw * 100) }); q -= 1.5; issues.push({ l: "warn", t: t("issFullFat", { n: fmtInt(f.tech.totalWords), m: fmtInt(Math.round(medWords)) }) }); }
     // 2. SDH
     const sdh = sdhOf(f);
     if (sdh.verdict === t("sdhYes")) { q -= 2; issues.push({ l: "bad", t: t("issSdh", { p: Math.round(sdh.pct * 100) }) }); }
@@ -935,16 +935,16 @@ function qualityOf(pool, groups, original, shifts, covW) {
     // 4-5. мусор и естественность — честные прокси на 1000 (слов/реплик),
     // а не штуки: размер файла на норму не влияет.
     const g = garbageOf(f);
-    if (g.latinPer1000 > 8) { q -= Math.min(2, g.latinPer1000 / 20); issues.push({ l: g.latinPer1000 > 20 ? "bad" : "warn", t: t("issLatin", { n: g.latin, p: Math.round(g.latinPct * 100), ex: g.latEx[0] ? g.latEx[0].t.slice(0, 60) : "" }) }); }
-    if (g.untrPer1000 > 2) { q -= Math.min(2, g.untrPer1000 / 12); issues.push({ l: g.untrPer1000 > 10 ? "bad" : "warn", t: t("issUntr", { n: g.untr, ex: g.untrEx[0] ? g.untrEx[0].t.slice(0, 60) : "" }) }); }
-    if (g.capsPct > 0.05) { q -= 1; issues.push({ l: "warn", t: t("issCaps", { n: g.caps }) }); }
-    if (g.unclosedPer1000 > 2) { q -= Math.min(1.5, g.unclosedPer1000 / 10); issues.push({ l: g.unclosedPer1000 > 8 ? "bad" : "warn", t: t("issUnclosed", { n: g.unclosed }) }); }
-    if (g.tagsPer1000 > 2) { q -= 0.5; issues.push({ l: "warn", t: t("issTags", { n: g.tags }) }); }
+    if (g.latinPer1000 > 8) { q -= Math.min(2, g.latinPer1000 / 20); issues.push({ l: g.latinPer1000 > 20 ? "bad" : "warn", t: t("issLatin", { n: fmtInt(g.latin), p: Math.round(g.latinPct * 100), ex: g.latEx[0] ? g.latEx[0].t.slice(0, 60) : "" }) }); }
+    if (g.untrPer1000 > 2) { q -= Math.min(2, g.untrPer1000 / 12); issues.push({ l: g.untrPer1000 > 10 ? "bad" : "warn", t: t("issUntr", { n: fmtInt(g.untr), ex: g.untrEx[0] ? g.untrEx[0].t.slice(0, 60) : "" }) }); }
+    if (g.capsPct > 0.05) { q -= 1; issues.push({ l: "warn", t: t("issCaps", { n: fmtInt(g.caps) }) }); }
+    if (g.unclosedPer1000 > 2) { q -= Math.min(1.5, g.unclosedPer1000 / 10); issues.push({ l: g.unclosedPer1000 > 8 ? "bad" : "warn", t: t("issUnclosed", { n: fmtInt(g.unclosed) }) }); }
+    if (g.tagsPer1000 > 2) { q -= 0.5; issues.push({ l: "warn", t: t("issTags", { n: fmtInt(g.tags) }) }); }
     // повторы речи («Тяни! Тяни!», «Да-да-да!») — голос персонажа: считаем для
     // показа в строке мусора, но не штрафуем (см. Инфо).
     const fm = formalOf(f);
-    if (fm.per1000 >= 5) { q -= 2; issues.push({ l: "bad", t: t("issFormalBad", { n: fm.hits, ex: fm.ex.map((x) => x.hint).slice(0, 2).join("; ") }) }); }
-    else if (fm.per1000 >= 2) { q -= 1; issues.push({ l: "warn", t: t("issFormalWarn", { n: fm.hits, ex: fm.ex.map((x) => x.hint).slice(0, 2).join("; ") }) }); }
+    if (fm.per1000 >= 5) { q -= 2; issues.push({ l: "bad", t: t("issFormalBad", { n: fmtInt(fm.hits), ex: fm.ex.map((x) => x.hint).slice(0, 2).join("; ") }) }); }
+    else if (fm.per1000 >= 2) { q -= 1; issues.push({ l: "warn", t: t("issFormalWarn", { n: fmtInt(fm.hits), ex: fm.ex.map((x) => x.hint).slice(0, 2).join("; ") }) }); }
     const avgW = f.cues.length ? f.tech.totalWords / f.cues.length : 0;
     if (avgW > 18) { q -= 1; issues.push({ l: "warn", t: t("issHeavy", { a: avgW.toFixed(1) }) }); }
     // числа и имена: потерял то, что есть у остальных, — минус
@@ -960,8 +960,8 @@ function qualityOf(pool, groups, original, shifts, covW) {
     }
     // 7. автоперевод — машинный след. Штрафуем сильно, чтобы дословный не обгонял живого.
     const mt = mtOf(f, original, acc);
-    if (mt.speaker > 0) { q -= mt.speaker >= 3 ? 2 : 1; issues.push({ l: mt.speaker >= 3 ? "bad" : "warn", t: t("issSpeaker", { n: mt.speaker, ex: mt.speakerEx.length ? t("issSpeakerEx", { ex: mt.speakerEx[0].t.slice(0, 60) }) : "" }) }); }
-    if (mt.vyShare > 0.85) { q -= 1; issues.push({ l: "warn", t: t("issVy", { vy: mt.vy, ty: mt.ty }) }); }
+    if (mt.speaker > 0) { q -= mt.speaker >= 3 ? 2 : 1; issues.push({ l: mt.speaker >= 3 ? "bad" : "warn", t: t("issSpeaker", { n: fmtInt(mt.speaker), ex: mt.speakerEx.length ? t("issSpeakerEx", { ex: mt.speakerEx[0].t.slice(0, 60) }) : "" }) }); }
+    if (mt.vyShare > 0.85) { q -= 1; issues.push({ l: "warn", t: t("issVy", { vy: fmtInt(mt.vy), ty: fmtInt(mt.ty) }) }); }
     mt.phraseHits.slice(0, 2).forEach((p) => { q -= 0.7; issues.push({ l: "warn", t: t("issPhrase", { hint: p.hint, ex: p.t.slice(0, 70) }) }); });
     if (mt.mirror) { q -= 1; issues.push({ l: "warn", t: t("issMirror") }); }
     if (mt.isMT) { q -= 1.5; issues.push({ l: "bad", t: t("issMt", { s: mt.score, v: mt.verdict }) }); }

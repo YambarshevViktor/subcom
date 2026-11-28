@@ -55,7 +55,7 @@ async function addFiles(list, kind) {
 function entryHtml(f, isOrig) {
   const te = f.tech;
   const verdict = te.overlapCount || te.highCpsCount
-    ? '<span class="bad">' + esc(t("entryIssues", { o: te.overlapCount, c: te.highCpsCount })) + "</span>"
+    ? '<span class="bad">' + esc(t("entryIssues", { o: fmtInt(te.overlapCount), c: fmtInt(te.highCpsCount) })) + "</span>"
     : '<span class="ok">' + esc(t("entryOk")) + "</span>";
   const author = !f.author
     ? '<span class="author-miss" data-edit-author="' + f.id + '" title="' + esc(t("authorMiss")) + '">' + esc(t("authorMiss")) + "</span>"
@@ -72,7 +72,7 @@ function entryHtml(f, isOrig) {
   return '<div class="entry' + ((!isOrig && (f.foreign || f.wrongMovie)) ? " foreign" : "") + '"><div class="row"><div style="flex:1">' +
     '<div class="fn mono">' + esc(f.fileName) + "</div>" +
     '<div class="meta mono"><span>' + esc(f.format.toUpperCase()) + "</span><span>" + fmtSize(f.fileSize) + "</span>" +
-    "<span>" + te.cueCount + " " + esc(t("thLines")) + "</span><span>" + fmtDur(te.durationMs) + "</span>" +
+    "<span>" + fmtInt(te.cueCount) + " " + esc(t("thLines")) + "</span><span>" + fmtDur(te.durationMs) + "</span>" +
     "<span>" + esc(f.encoding) + "</span>" + author + foreignBadge + wrongBadge + verdict + "</div>" +
     "</div>" +
     toOrigBtn + '<button class="icobtn" data-del="' + f.id + '" data-orig="' + (isOrig ? 1 : 0) + '" title="' + esc(t("delTitle")) + '">✕</button>' +

@@ -6,6 +6,21 @@ function fmtClock(ms) {
   const p = (n) => String(n).padStart(2, "0");
   return h > 0 ? h + ":" + p(m) + ":" + p(s % 60) : m + ":" + p(s % 60);
 }
+/* Сдвиг релиза для показа: файл в сравнении стоит уже выровненным,
+   подпись — на сколько секунд (знак как везде: t + shift). */
+function fmtShift(ms) {
+  const s = (Number(ms) || 0) / 1000;
+  if (!s) return "0" + (S.lang === "en" ? " s" : " с");
+  return (s > 0 ? "+" : "") + s.toFixed(1) + (S.lang === "en" ? " s" : " с");
+}
+function shiftListHtml(rows, shifts) {
+  const parts = [];
+  for (const r of rows) {
+    const sh = (shifts && shifts[r.f.id]) || 0;
+    if (sh) parts.push("«" + r.f.fileName + "» " + fmtShift(sh));
+  }
+  return parts.join("; ");
+}
 function groupAt(groups, mid) {
   let lo = 0, hi = groups.length - 1;
   while (lo <= hi) {
@@ -167,13 +182,16 @@ function decisiveOf(groups, rows) {
   }
   return out;
 }
-function timelineHtml(groups, rows) {
+function timelineHtml(groups, rows, shifts) {
+  const shOf = (fid) => (shifts && shifts[fid]) || 0;
   const lanes = (S.original ? [{ f: S.original, name: t("laneOrig") }] : [])
-    .concat(rows.map((r) => ({ f: r.f, name: r.f.fileName, win: rows[0] && r.f.id === rows[0].f.id })));
+    .concat(rows.map((r) => ({ f: r.f, name: r.f.fileName, win: rows[0] && r.f.id === rows[0].f.id, shift: shOf(r.f.id) })));
   let t0 = Infinity, t1 = -Infinity;
   for (const l of lanes) for (const c of l.f.cues) {
-    t0 = Math.min(t0, Math.min(c.startMs, c.endMs));
-    t1 = Math.max(t1, Math.max(c.startMs, c.endMs));
+    // Полоса — в общем (выровненном) времени: блоки одного диалога стоят друг под другом.
+    const sh = shOf(l.f.id);
+    t0 = Math.min(t0, Math.min(c.startMs, c.endMs) + sh);
+    t1 = Math.max(t1, Math.max(c.startMs, c.endMs) + sh);
   }
   if (!isFinite(t0)) t0 = 0;
   if (!isFinite(t1) || t1 <= t0) t1 = t0 + 1000;
@@ -189,17 +207,19 @@ function timelineHtml(groups, rows) {
   h += '<canvas class="tl-canvas" aria-hidden="true"></canvas>';
   h += '<div class="tl-cross" hidden></div><div class="tl-sel" hidden></div>';
   lanes.forEach((l) => {
-    h += '<div class="tl-row"><span class="tl-rowtag' + (l.win ? " win" : "") + '">' + esc(l.name) + "</span></div>";
+    h += '<div class="tl-row"><span class="tl-rowtag' + (l.win ? " win" : "") + '">' + esc(l.name) +
+      (l.shift ? ' <span class="tiny mono">(' + esc(fmtShift(l.shift)) + ")</span>" : "") + "</span></div>";
   });
   h += "</div></div></div>";
   return h;
 }
 /* Отрисовка полосы на canvas: один проход, без тысяч DOM-узлов.
    Зелёным — только строка победителя и только решающие отрезки. */
-function paintTimeline(rowsEl, groups, rows, divMap, decMap) {
+function paintTimeline(rowsEl, groups, rows, divMap, decMap, shifts) {
   const canvas = rowsEl ? rowsEl.querySelector(".tl-canvas") : null;
   if (!canvas || !groups.length || !rows.length) return;
   const ROW_H = 46;
+  const shOf = (fid) => (shifts && shifts[fid]) || 0;
   const lanes = (S.original ? [S.original] : []).concat(rows.map((r) => r.f));
   const winId = rows[0] && rows[0].f.id;
   const t0 = +rowsEl.dataset.t0, span = +rowsEl.dataset.span;
@@ -222,9 +242,10 @@ function paintTimeline(rowsEl, groups, rows, divMap, decMap) {
   for (let li = 0; li < lanes.length; li++) {
     const f = lanes[li];
     const isWin = f.id === winId;
+    const sh = shOf(f.id);
     const cues = [...f.cues].sort((a, b) => a.startMs - b.startMs);
     for (const c of cues) {
-      const s = Math.min(c.startMs, c.endMs), e = Math.max(c.startMs, c.endMs);
+      const s = Math.min(c.startMs, c.endMs) + sh, e = Math.max(c.startMs, c.endMs) + sh;
       const mid = (s + e) / 2;
       const g = groupAt(groups, mid);
       let op = 0.5;
@@ -245,18 +266,21 @@ function paintTimeline(rowsEl, groups, rows, divMap, decMap) {
   for (let li = 1; li < lanes.length; li++) ctx.fillRect(0, li * ROW_H - 0.5, W, 1);
   ctx.globalAlpha = 1;
 }
-function tlDetailHtml(g, rows) {
+function tlDetailHtml(g, rows, shifts) {
   // Внутри общего отрезка у каждого файла показываем его собственные
   // № и тайминги как в Subtitle Edit — так удобно сверять с открытым файлом.
   // Общий отрезок нужен, т.к. нарезка у файлов разная и № 1-в-1 не сходятся.
+  // Сдвиг релиза уже учтён при нарезке: подпись под именем говорит, на сколько
+  // секунд файл подвинут в сравнении (оригинальные тайминги в подписях не трогаем).
+  const shOf = (fid) => (shifts && shifts[fid]) || 0;
   const metaOf = (it) => {
     const s = Math.min(it.c.startMs, it.c.endMs), e = Math.max(it.c.startMs, it.c.endMs);
-    return "№" + it.c.index + " · " + fmtTc(s) + " → " + fmtTc(e);
+    return "№" + fmtInt(it.c.index) + " · " + fmtTc(s) + " → " + fmtTc(e);
   };
   const cueLine = (it) => '<div class="tl-cue"><div class="tl-cue-text">' +
     esc(it.c.text).replace(/\n/g, "<br>") + '</div><div class="tl-cue-meta tiny mono">' + metaOf(it) + "</div></div>";
   const cuesOf = (fid) => g.items.filter((it) => it.f === fid);
-  let h = '<div class="tl-seg"><div class="tl-seghead">' + esc(t("segTitle", { id: g.id })) +
+  let h = '<div class="tl-seg"><div class="tl-seghead">' + esc(t("segTitle", { id: fmtInt(g.id) })) +
     ' · <span class="mono">' + fmtTc(g.startMs) + " → " + fmtTc(g.endMs) + "</span></div>";
   if (S.original) {
     const oItems = cuesOf(S.original.id).filter((it) => String(it.c.text || "").trim());
@@ -266,8 +290,10 @@ function tlDetailHtml(g, rows) {
   }
   rows.forEach((r, i) => {
     const f = r.f;
+    const sh = shOf(f.id);
     const items = cuesOf(f.id).filter((it) => String(it.c.text || "").trim());
-    h += '<div class="tl-segrow"><span class="pill' + (i === 0 ? " good" : "") + '">' + esc(f.fileName) + " • " + esc(authorFull(f)) + "</span><div>" +
+    h += '<div class="tl-segrow"><span class="pill' + (i === 0 ? " good" : "") + '">' + esc(f.fileName) + " • " + esc(authorFull(f)) +
+      (sh ? " · " + esc(fmtShift(sh)) : "") + "</span><div>" +
       (items.length ? items.map(cueLine).join("") : '<span class="tiny">' + esc(t("skipped")) + "</span>") + "</div></div>";
   });
   return h + "</div>";
@@ -349,6 +375,13 @@ function textOf(group, fid) {
 
 function renderArticle(groups, rows, ver, shifts) {
   const win = rows[0];
+  // Лучшие техника и смысл подсвечиваются отдельно: победитель по технике
+  // может проиграть по смыслу и наоборот. При равенстве светятся оба.
+  const bestT = Math.max(...rows.map((r) => r.score));
+  const bestS = Math.max(...rows.map((r) => r.qscore));
+  const hl = (v, on) => (on ? '<span class="best">' + v + "</span>" : v);
+  const isBestT = (r) => r.score >= bestT - 1e-9;
+  const isBestS = (r) => r.qscore >= bestS - 1e-9;
   const total = groups.length;
   const missingTotal = groups.filter((g) => rows.some((r) => !g.items.some((it) => it.f === r.f.id)) && g.items.length < rows.length + (S.original ? 1 : 0)).length;
   const date = new Date().toLocaleString(S.lang === "en" ? "en-US" : "ru-RU");
@@ -356,7 +389,7 @@ function renderArticle(groups, rows, ver, shifts) {
   const sec = (n) => '<a href="#sec' + n + '">' + esc(t("secWord", { n })) + "</a>";
 
   let h = "";
-  h += '<p class="kicker mono">' + esc(t("repKicker", { date, n: rows.length, orig: S.original ? t("repOrigSuffix") : "", t: total, m: missingTotal })) + "</p>";
+  h += '<p class="kicker mono">' + esc(t("repKicker", { date, n: fmtInt(rows.length), orig: S.original ? t("repOrigSuffix") : "", t: fmtInt(total), m: fmtInt(missingTotal) })) + "</p>";
   const skip = S.files.filter((f) => f.foreign);
   if (skip.length) h += '<p class="tiny err">' + esc(t("skipNote", { names: skip.map((f) => f.fileName).join("», «") })) + "</p>";
   const skipW = S.files.filter((f) => !f.foreign && f.wrongMovie);
@@ -369,8 +402,8 @@ function renderArticle(groups, rows, ver, shifts) {
   if (win.q && win.q.mt && win.q.mt.isMT) {
     const live = rows.find((r) => r.q && r.q.mt && !r.q.mt.isMT);
     h += '<p class="tiny" style="margin-top:6px">' + esc(t("mtWinLead", { v: win.q.mt.verdict, s: win.q.mt.score })) +
-      (win.q.mt.speaker ? esc(t("mtWinSpk", { n: win.q.mt.speaker })) : "") +
-      ((win.q.mt.vyShare > 0.85) ? esc(t("mtWinVy", { vy: win.q.mt.vy, ty: win.q.mt.ty })) : "") +
+      (win.q.mt.speaker ? esc(t("mtWinSpk", { n: fmtInt(win.q.mt.speaker) })) : "") +
+      ((win.q.mt.vyShare > 0.85) ? esc(t("mtWinVy", { vy: fmtInt(win.q.mt.vy), ty: fmtInt(win.q.mt.ty) })) : "") +
       (win.q.mt.mirror ? esc(t("mtWinMirror")) : "") +
       esc(t("mtWinTail")) +
       (live ? t("mtWinLive", { name: esc(live.f.fileName), a: esc(authorFull(live.f)) }) : esc(t("mtWinEyes"))) + "</p>";
@@ -380,9 +413,9 @@ function renderArticle(groups, rows, ver, shifts) {
     h += '<div class="verdict"><b>' + esc(t("verDupTitle")) + "</b><br>" + t("verDupBody", {
       a: esc(rows[0].f.fileName), b: esc(rows[1].f.fileName),
       p: Math.round(ver.jacc * 100),
-      ident: ver.ident, rephr: ver.rephr, splits: ver.splits,
-      onlyA: ver.onlyA, onlyB: ver.onlyB,
-      shift: ver.medShiftMs, dur: Math.round(ver.durDiffMs / 100) / 10,
+      ident: fmtInt(ver.ident), rephr: fmtInt(ver.rephr), splits: fmtInt(ver.splits),
+      onlyA: fmtInt(ver.onlyA), onlyB: fmtInt(ver.onlyB),
+      shift: fmtInt(ver.medShiftMs), dur: Math.round(ver.durDiffMs / 100) / 10,
       fa: rows[0].final.toFixed(1), fb: rows[1].final.toFixed(1),
     }) + "</div>";
   }
@@ -391,15 +424,15 @@ function renderArticle(groups, rows, ver, shifts) {
   h += '<h3 id="sec1">' + esc(t("sec1h")) + '</h3><div class="qgrid">';
   rows.forEach((r, i) => {
     h += '<div class="qcard' + (i === 0 ? " win" : "") + '"><div class="qcard-top"><span class="score ' + scoreCls(r.final) + '">' + r.final.toFixed(1) + "</span><h4>" + esc(r.f.fileName) + "</h4></div>";
-    h += '<div class="qscore">' + t("cardTechSense", { t: r.score.toFixed(1), s: r.qscore.toFixed(1), v: r.final.toFixed(1) }) + "</div>";
+    h += '<div class="qscore">' + t("cardTechSense", { t: hl(r.score.toFixed(1), isBestT(r)), s: hl(r.qscore.toFixed(1), isBestS(r)), v: r.final.toFixed(1) }) + "</div>";
     h += '<div class="qrow">' + t("cardAuthor", { a: esc(authorFull(r.f)) }) + "</div>";
     // Стиль скрыт до доработки: h += '<div class="qrow">' + t("cardStyle", { s: t(styleOf(r.f, r.q)) }) + "</div>";
     if (r.q && r.q.mt) h += '<div class="qrow">' + t("cardMt", { v: (r.q.mt.isMT ? "⛔ " : "") + esc(r.q.mt.verdict) + (r.q.mt.isMT ? " (" + t("footprint") + " " + r.q.mt.score + ")" : "") }) + "</div>";
-    h += '<div class="qrow">' + t("cardCov", { p: Math.round(r.coverage * 100), c: r.f.tech.avgCps.toFixed(1), h: r.f.tech.highCpsCount }) + "</div>";
+    h += '<div class="qrow">' + t("cardCov", { p: Math.round(r.coverage * 100), c: r.f.tech.avgCps.toFixed(1), h: fmtInt(r.f.tech.highCpsCount) }) + "</div>";
     if (r.q) h += '<div class="qrow">' + t("cardSense", { sdh: esc(r.q.sdh.verdict), sy: esc(r.q.syncNote), fn: esc(r.q.fullNote) }) + "</div>";
     if (S.original && covOrig[r.f.id] != null) {
       const oW = S.original.tech.totalWords, om = oW - Math.round(covOrig[r.f.id] * oW);
-      h += '<div class="qrow">' + t("cardOrig", { m: om, n: oW }) + "</div>";
+      h += '<div class="qrow">' + t("cardOrig", { m: fmtInt(om), n: fmtInt(oW) }) + "</div>";
     }
     h += "</div>";
   });
@@ -424,8 +457,8 @@ function renderArticle(groups, rows, ver, shifts) {
     const te = r.f.tech;
     h += '<tr class="' + (i === 0 ? "win" : "") + '"><td class="num c-idx">' + (i + 1) + "</td>" +
       '<td class="c-file"><b>' + esc(r.f.fileName) + "</b><br><span class=\"tiny\">" + esc(t("authorLabel", { a: authorFull(r.f) })) + "</span></td>" +
-      '<td class="num">' + te.cueCount + "</td>" +
-      '<td class="num">' + te.totalWords + "</td>" +
+      '<td class="num">' + fmtInt(te.cueCount) + "</td>" +
+      '<td class="num">' + fmtInt(te.totalWords) + "</td>" +
       '<td class="num">' + fmtDur(te.durationMs) + "</td>" +
       '<td class="num">' + pill(te.avgCps.toFixed(1), 20, 25) + "</td>" +
       '<td class="num">' + r.score.toFixed(1) + "</td>" +
@@ -441,8 +474,8 @@ function renderArticle(groups, rows, ver, shifts) {
   rows.forEach((r, i) => {
     const has = groups.filter((g) => g.items.some((it) => it.f === r.f.id)).length, miss = total - has;
     h += '<tr' + (i === 0 ? ' class="win"' : "") + '><td class="num c-idx">' + (i + 1) + '</td><td class="c-file"><b>' + esc(r.f.fileName) + "</b><br><span class=\"tiny\">" + esc(t("authorLabel", { a: authorFull(r.f) })) + "</span></td>" +
-      '<td class="num">' + has + " / " + total + "</td>" +
-      '<td class="num">' + (miss === 0 ? '<span class="pill good">0</span>' : '<span class="pill ' + (miss > total * 0.15 ? "bad" : "warn") + '">' + miss + "</span>") + "</td>" +
+      '<td class="num">' + fmtInt(has) + " / " + fmtInt(total) + "</td>" +
+      '<td class="num">' + (miss === 0 ? '<span class="pill good">0</span>' : '<span class="pill ' + (miss > total * 0.15 ? "bad" : "warn") + '">' + fmtInt(miss) + "</span>") + "</td>" +
       '<td class="num">' + Math.round(r.coverage * 100) + "%</td></tr>";
   });
   h += "</table></div>";
@@ -450,14 +483,14 @@ function renderArticle(groups, rows, ver, shifts) {
 
   if (S.original) {
     const oW2 = S.original.tech.totalWords;
-    h += "<p>" + t("origGaps", { n: oW2 }) + "</p>";
+    h += "<p>" + t("origGaps", { n: fmtInt(oW2) }) + "</p>";
     h += '<div class="scrollx"><table class="rep"><tr><th class="c-idx">№</th><th class="c-file">' + esc(t("thFile")) + "</th><th>" + esc(t("thOrigCov")) + "</th><th>" + esc(t("thMiss")) + "</th><th>" + esc(t("thOrigCovP")) + "</th></tr>";
     rows.forEach((r, i) => {
       const c = covOrig[r.f.id] || 0;
       const has = Math.round(c * oW2), miss = oW2 - has;
       h += '<tr' + (i === 0 ? ' class="win"' : "") + '><td class="num c-idx">' + (i + 1) + '</td><td class="c-file"><b>' + esc(r.f.fileName) + "</b><br><span class=\"tiny\">" + esc(t("authorLabel", { a: authorFull(r.f) })) + "</span></td>" +
-        '<td class="num">' + has + " / " + oW2 + "</td>" +
-        '<td class="num">' + (miss === 0 ? '<span class="pill good">0</span>' : '<span class="pill ' + (miss > oW2 * 0.15 ? "bad" : "warn") + '">' + miss + "</span>") + "</td>" +
+        '<td class="num">' + fmtInt(has) + " / " + fmtInt(oW2) + "</td>" +
+        '<td class="num">' + (miss === 0 ? '<span class="pill good">0</span>' : '<span class="pill ' + (miss > oW2 * 0.15 ? "bad" : "warn") + '">' + fmtInt(miss) + "</span>") + "</td>" +
         '<td class="num">' + Math.round(c * 100) + "%</td></tr>";
     });
     h += "</table></div>";
@@ -471,13 +504,13 @@ function renderArticle(groups, rows, ver, shifts) {
     const te = r.f.tech;
     h += '<tr' + (i === 0 ? ' class="win"' : "") + '><td class="num c-idx">' + (i + 1) + '</td>' +
       '<td class="c-file"><b>' + esc(r.f.fileName) + "</b><br><span class=\"tiny\">" + esc(t("authorLabel", { a: authorFull(r.f) })) + "</span></td>" +
-      '<td class="num">' + te.highCpsCount + "</td>" +
-      '<td class="num">' + te.longLineCount + "</td>" +
-      '<td class="num">' + te.overlapCount + "</td>" +
-      '<td class="num">' + te.tooShortCount + "</td>" +
-      '<td class="num">' + te.tooLongCount + "</td>" +
+      '<td class="num">' + fmtInt(te.highCpsCount) + "</td>" +
+      '<td class="num">' + fmtInt(te.longLineCount) + "</td>" +
+      '<td class="num">' + fmtInt(te.overlapCount) + "</td>" +
+      '<td class="num">' + fmtInt(te.tooShortCount) + "</td>" +
+      '<td class="num">' + fmtInt(te.tooLongCount) + "</td>" +
       '<td class="num">' + (te.avgDurMs / 1000).toFixed(1) + (S.lang === "en" ? " s" : " с") + "</td>" +
-      '<td class="num">' + (te.topCount || 0) + "</td></tr>";
+      '<td class="num">' + fmtInt(te.topCount || 0) + "</td></tr>";
   });
   h += "</table></div>";
   h += '<p class="tiny">' + esc(t("note4")) + "</p>";
@@ -494,12 +527,12 @@ function renderArticle(groups, rows, ver, shifts) {
     const w = (k) => (q.issues || []).filter((x) => x.k === k)
       .map((x) => "<br>" + (x.l === "bad" ? "⛔ " : "⚠️ ") + esc(x.t)).join("");
     h += '<div class="qcard' + (i === 0 ? " win" : "") + '"><div class="qcard-top"><span class="score ' + scoreCls(r.final) + '">' + r.final.toFixed(1) + "</span><h4>" + esc(f.fileName) + "</h4></div>";
-    h += '<div class="qscore">' + t("qscoreLine", { q: r.qscore.toFixed(1), s: r.score.toFixed(1), v: r.final.toFixed(1) }) +
+    h += '<div class="qscore">' + t("qscoreLine", { q: hl(r.qscore.toFixed(1), isBestS(r)), s: hl(r.score.toFixed(1), isBestT(r)), v: r.final.toFixed(1) }) +
       (!q.issues.length ? esc(t("senseClean")) : "") + "</div>";
     // 1. полнота
-    h += '<div class="qrow">' + t("qFull", { p: q.cov != null ? Math.round(q.cov * 100) : 100, w: f.tech.totalWords }) + w("full") + "</div>";
+    h += '<div class="qrow">' + t("qFull", { p: q.cov != null ? Math.round(q.cov * 100) : 100, w: fmtInt(f.tech.totalWords) }) + w("full") + "</div>";
     // 2. SDH
-    h += '<div class="qrow">' + t("qSdh", { v: esc(q.sdh.verdict), n: q.sdh.n, p: Math.round(q.sdh.pct * 100) }) +
+    h += '<div class="qrow">' + t("qSdh", { v: esc(q.sdh.verdict), n: fmtInt(q.sdh.n), p: Math.round(q.sdh.pct * 100) }) +
       (q.sdh.ex.length ? t("qSdhEx", { ex: esc(q.sdh.ex[0].t.slice(0, 80)) }) : "") + "." + w("sdh") + "</div>";
     // 3. синхрон
     h += '<div class="qrow">' + t("qSync", { sh: ((q.sync.shift || 0) / 1000).toFixed(1), med: (q.sync.med / 1000).toFixed(1), mad: (q.sync.mad / 1000).toFixed(1) }) + w("sync") + "</div>";
@@ -513,14 +546,14 @@ function renderArticle(groups, rows, ver, shifts) {
       h += '<div class="qrow">' + t("qAccNo") + "</div>";
     }
     // 5. естественность
-    h += '<div class="qrow">' + t("qNat", { n: q.formal.hits }) +
+    h += '<div class="qrow">' + t("qNat", { n: fmtInt(q.formal.hits) }) +
       (q.formal.ex.length ? t("qNatEx", { ex: esc(q.formal.ex[0].t.slice(0, 60)), hint: esc(q.formal.ex[0].hint) }) : "") + "." + w("nat") + "</div>";
     // 6. мусор
     const g = q.garbage;
-    h += '<div class="qrow">' + t("qTrash", { l: g.latin, c: g.caps, u: g.unclosed, g: g.tags, r: g.rep ? g.rep.n : 0 }) + w("trash") + "</div>";
+    h += '<div class="qrow">' + t("qTrash", { l: fmtInt(g.latin), c: fmtInt(g.caps), u: fmtInt(g.unclosed), g: fmtInt(g.tags), r: fmtInt(g.rep ? g.rep.n : 0) }) + w("trash") + "</div>";
     // 7. автоперевод — главный ответ на «почему дословный выше живого»
     if (q.mt) {
-      let m = t("qMt", { v: esc(q.mt.verdict), s: q.mt.score, sp: q.mt.speaker, ij: q.mt.interj, vy: q.mt.vy, ty: q.mt.ty, mirror: q.mt.mirror ? t("qMtMirror") : "" });
+      let m = t("qMt", { v: esc(q.mt.verdict), s: q.mt.score, sp: fmtInt(q.mt.speaker), ij: fmtInt(q.mt.interj), vy: fmtInt(q.mt.vy), ty: fmtInt(q.mt.ty), mirror: q.mt.mirror ? t("qMtMirror") : "" });
       if (q.mt.speakerEx.length) m += t("qMtExSpk", { ex: esc(q.mt.speakerEx[0].t.slice(0, 70)) });
       else if (q.mt.phraseHits.length) m += t("qMtExHint", { hint: esc(q.mt.phraseHits[0].hint) });
       h += '<div class="qrow">' + m + w("mt") + "</div>";
@@ -535,7 +568,11 @@ function renderArticle(groups, rows, ver, shifts) {
   const divMap = new Map();
   for (const g of groups) divMap.set(g.id, divergenceOf(g, rows));
   const decMap = decisiveOf(groups, rows);
-  h += timelineHtml(groups, rows);
+  h += timelineHtml(groups, rows, shifts);
+  {
+    const list = shiftListHtml(rows, shifts);
+    if (list) h += '<p class="tiny">' + esc(t("tlShiftNote", { list })) + "</p>";
+  }
   h += '<div id="tl-detail"><p class="tiny">' + esc(t("tlHint")) + "</p></div>";
   h += "</div>";
   h += '<div class="tl-pad"></div>';
@@ -547,10 +584,20 @@ function renderArticle(groups, rows, ver, shifts) {
   const cross = $("article").querySelector(".tl-cross");
   const sel = $("article").querySelector(".tl-sel");
   const detail = $("tl-detail");
+  // Затемнение внизу панели — только пока внизу скрыт текст: иначе панель
+  // врёт про «ещё текст» там, где скроллить некуда. innerHTML класс не сносит.
+  const updateTlFade = () => {
+    try {
+      const more = detail.scrollHeight > detail.clientHeight + 4 &&
+        detail.scrollTop + detail.clientHeight < detail.scrollHeight - 4;
+      detail.classList.toggle("tl-more", more);
+    } catch (e) {}
+  };
+  detail.addEventListener("scroll", updateTlFade, { passive: true });
   const t0 = +rowsEl.dataset.t0, span = +rowsEl.dataset.span;
   const detailCache = new Map();
   let lastGid = -1, pinnedId = null, rafId = 0, lastX = 0;
-  const paint = () => paintTimeline(rowsEl, groups, rows, divMap, decMap);
+  const paint = () => { paintTimeline(rowsEl, groups, rows, divMap, decMap, shifts); updateTlFade(); };
   paint();
   S._tlRepaint = paint;
   let rsRaf = 0;
@@ -568,12 +615,14 @@ function renderArticle(groups, rows, ver, shifts) {
     lastGid = g.id;
     let html = detailCache.get(g.id);
     if (html === undefined) {
-      html = tlDetailHtml(g, rows);
+      html = tlDetailHtml(g, rows, shifts);
       // панель одна на всех — кэш не даём расти бесконечно
       if (detailCache.size > 400) detailCache.clear();
       detailCache.set(g.id, html);
     }
     detail.innerHTML = html;
+    detail.scrollTop = 0;
+    updateTlFade();
     const pinned = pinnedId === g.id;
     if (pinned) {
       const head = detail.querySelector(".tl-seghead");

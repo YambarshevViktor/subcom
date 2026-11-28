@@ -24,7 +24,7 @@ ru: {
   infoT3: "<b>Длинные строки.</b> Строка длиннее 42 знаков плохо влезает в экран.<span class=\"info-ex\">Пример: одна строка на всю ширину телевизора.</span>",
   infoT4: "<b>Перекрытия.</b> Две реплики висят в одно и то же время — они сливаются в кашу. Исключение: надпись вверху экрана ({\\an8}) поверх диалога внизу — не нахлёст, так и задумано.<span class=\"info-ex\">Пример: предыдущая реплика ещё висит, а следующая уже появилась — читать обе невозможно.</span>",
   infoMeanH: "💬 Смысл — похоже ли на живой перевод",
-  infoM1: "<b>Полнота — по словам.</b> Считаем долю покрытого диалога, а не число реплик: разбить текст мельче оценку не поднимет. Сильно короче — вырезано лишнее, сильно длиннее — мусор.<span class=\"info-ex\">Пример: у всех ~800 реплик, а у одного файла 1200 — проверяем, что там лишнее.</span>",
+  infoM1: "<b>Полнота — по словам.</b> Считаем долю покрытого диалога, а не число реплик: разбить текст мельче оценку не поднимет. Сильно короче — вырезано лишнее, сильно длиннее — мусор.<span class=\"info-ex\">Пример: у всех ~800 реплик, а у одного файла 1 200 — проверяем, что там лишнее.</span>",
   infoM2: "<b>SDH — версия для слабослышащих.</b> Описания звуков и говорящих мешают обычному зрителю. Если таких реплик больше ~8% — считаем файл SDH-версией и снижаем балл.<span class=\"info-ex\">Пример: <i>[смех]</i>, <i>[музыка]</i>, <i>МУЖЧИНА: Привет</i>.</span>",
   infoM3: "<b>Рассинхрон.</b> Сначала ищем общий сдвиг релиза (−30…+30 с) и выравниваем файлы — сдвиг это не качество. Потом меряем остаток: медиана больше 0,8 с — предупреждение, больше 2 с — явный рассинхрон: текст появляется раньше или позже речи. Файл, который заканчивается на минуты позже остальных (лишний хвост), тоже получает минус.<span class=\"info-ex\">Пример: все уже ответили, а у одного перевода реплика только появляется.</span>",
   infoM4: "<b>Мусор.</b> Считаем только явный мусор: куски латиницей от 4 букв подряд среди русского текста, реплики целиком латиницей (не переведены вовсе — строже вкраплений), длинные реплики целиком заглавными (12+ букв, больше 70% заглавных), оборванные кавычки и скобки, остатки тегов. Короткий крик <i>«БЕГИ!»</i>, вывеска <i>«АПТЕКА»</i> или название магазина капсом — это нормально, их не трогаем. А повторы и междометия («да-да», «хм») — голос персонажа, а не мусор: мы их только считаем для показа в разделе 5, на оценку они не влияют.<span class=\"info-ex\">Пример: <i>«Hello, my friend»</i> среди русского текста или целая реплика КАПСОМ на два предложения — мусор; оборванное <i>«Привет</i>, остатки <i>&lt;c.color&gt;, \\N, {…}</i> — тоже мусор.</span>",
@@ -122,7 +122,7 @@ ru: {
   mtWinEyes: " Проверьте отрезки в разделе 6 глазами.",
   techSense: "техника {t} + смысл {s} = итог {v}", coverageWord: "покрытие {p}%",
   sec1h: "1. Коротко",
-  cardTechSense: "техника {t} · смысл <b>{s}</b>",
+  cardTechSense: "техника {t} · смысл {s}",
   cardAuthor: "<b>Автор.</b> {a}",
   cardStyle: "<b>Стиль.</b> {s}",
   styleDub: "Разговорный, «экранный» — короткие фразы под озвучку",
@@ -178,12 +178,13 @@ ru: {
   qMtExSpk: " Напр. «{ex}».",
   qMtExHint: " Напр. {hint}.",
   senseClean: " · чисто",
-  qscoreLine: "смысл <b>{q}</b> · техника {s}",
+  qscoreLine: "смысл {q} · техника {s}",
   note5tail: "Ограничение честно: это эвристики. «Ты врач, что ли?» → «Я тебя не узнаю» такой проверкой не ловится — такое видно только глазами в разделе 6. Но спикеры «мужчина:», все на «вы», кальки «это имеет смысл / о мой бог», зеркало оригинала 1-в-1, потерянные числа и имена — ловятся. «Все на вы» — подсказка, а не приговор: в официальном диалоге «вы» нормально, у мужа с женой — нет, сверьте в разделе 6.",
   sec6h: "6. Порепличное сравнение",
   note6: "Одна сплошная полоса — весь фильм, стоит на экране пока скроллите вниз. Каждая строка — один файл, название поверх строки; чем сильнее расходятся переводы, тем плотнее блок. <span class=\"tl-legend-dec\">Зелёным на верхней строке</span> — отрезки с наибольшим вкладом в итог (пропуски у остальных, меньше языковых признаков, синхрон). Нажмите на отрезок, чтобы закрепить его — закреплённый не меняется при наведении, можно спокойно скроллить и читать переводы ниже (повторный клик или Esc — открепить). В панели у каждой реплики показаны её № и время как в Subtitle Edit — удобно сверять с открытым файлом: отрезок у нас общий (нарезка у файлов разная), а № и тайминги внутри — свои для каждого файла.",
   tlHint: "Нажмите на полосу или двигайте курсор — здесь появится сравнение этого момента во всех переводах.",
-  pinnedNote: "📌 закреплено (повторный клик или Esc — открепить)"
+  pinnedNote: "📌 закреплено (повторный клик или Esc — открепить)",
+  tlShiftNote: "Сравнение уже выровнено по сдвигу релиза: {list}. На полосе блоки стоят в общем времени, а № и тайминги в подписях — оригинальные из файлов (для сверки в Subtitle Edit)."
 },
 en: {
   docTitle: "Subtitle comparison — which ones to choose",
@@ -207,7 +208,7 @@ en: {
   infoT3: "<b>Long lines.</b> A line longer than 42 characters fits the screen poorly.<span class=\"info-ex\">Example: a single line stretched across the whole TV.</span>",
   infoT4: "<b>Overlaps.</b> Two lines hanging on screen at the same time blur into mush. Exception: a sign at the top ({\\an8}) over dialogue at the bottom is not an overlap — that is intentional.<span class=\"info-ex\">Example: the previous line is still up when the next one appears — you cannot read either.</span>",
   infoMeanH: "💬 Meaning — does it feel like a live translation",
-  infoM1: "<b>Completeness — by words.</b> We count the share of covered dialogue, not the line count: slicing finer will not raise the score. Much shorter probably means cuts; much longer probably means junk.<span class=\"info-ex\">Example: everyone has ~800 lines but one file has 1200 — let’s see what is extra.</span>",
+  infoM1: "<b>Completeness — by words.</b> We count the share of covered dialogue, not the line count: slicing finer will not raise the score. Much shorter probably means cuts; much longer probably means junk.<span class=\"info-ex\">Example: everyone has ~800 lines but one file has 1,200 — let’s see what is extra.</span>",
   infoM2: "<b>SDH — version for the hard of hearing.</b> Sound descriptions and speaker labels get in the way of a regular viewer. If more than ~8% of lines look like that, we treat the file as an SDH version and lower its score.<span class=\"info-ex\">Example: <i>[laughs]</i>, <i>[music]</i>, <i>MAN: Hi</i>.</span>",
   infoM3: "<b>Desync.</b> First we find the shared release shift (−30…+30 s) and align the files — a shift is not quality. Then we measure the remainder: a median over 0.8 s is a warning, over 2 s is an obvious desync: the text appears before or after the speech. A file that ends minutes later than the rest (a leftover tail) also loses points.<span class=\"info-ex\">Example: everyone has already answered, but one translation’s line only just appears.</span>",
   infoM4: "<b>Junk.</b> We only count obvious junk: chunks of Latin letters (4+ in a row) inside Russian text, lines that are all Latin (not translated at all — worse than in-text bits), long lines fully in CAPS (12+ letters, over 70% uppercase), unclosed quotes and brackets, leftover tags. A short shout like <i>“RUN!”</i>, a sign like <i>“PHARMACY”</i> or a shop name in caps is fine — we leave those alone. Repeats and fillers (“yes-yes”, “hmm”) are the character's voice, not junk: we only count them for display in section 5, they don't affect the score.<span class=\"info-ex\">Example: <i>“Hello, my friend”</i> inside Russian text, or a whole CAPS line of two sentences, is junk; an unclosed <i>“Hello</i> or leftover <i>&lt;c.color&gt;, \\N, {…}</i> is junk too.</span>",
@@ -305,7 +306,7 @@ en: {
   mtWinEyes: " Check the segments in section 6 by eye.",
   techSense: "technique {t} + meaning {s} = total {v}", coverageWord: "coverage {p}%",
   sec1h: "1. Short version",
-  cardTechSense: "technique {t} · meaning <b>{s}</b>",
+  cardTechSense: "technique {t} · meaning {s}",
   cardAuthor: "<b>Author.</b> {a}",
   cardStyle: "<b>Style.</b> {s}",
   styleDub: "Conversational, screen-like — short lines for dubbing",
@@ -361,12 +362,13 @@ en: {
   qMtExSpk: " E.g. “{ex}”.",
   qMtExHint: " E.g. {hint}.",
   senseClean: " · clean",
-  qscoreLine: "meaning <b>{q}</b> · technique {s}",
+  qscoreLine: "meaning {q} · technique {s}",
   note5tail: "An honest limitation: these are heuristics. “Are you a doctor or what?” → “I don’t recognise you” cannot be caught this way — that is only visible by eye in section 6. But “man:” speaker labels, everyone addressed formally, calques like “this makes sense / oh my god”, a 1-to-1 mirror of the original, lost numbers and names — those are caught. “Everyone is formal” is a hint, not a verdict: in an official dialogue it is normal, between spouses it is not — check section 6.",
   sec6h: "6. Line-by-line comparison",
   note6: "One solid band — the whole film, staying on screen while you scroll down. Each row is one file, its name over the row; the more translations diverge, the denser the block. <span class=\"tl-legend-dec\">Green on the top row</span> marks segments with the largest contribution to the total (gaps in others, cleaner text, sync). Click a segment to pin it — a pinned segment does not change on hover, so you can calmly scroll and read the translations below (click again or Esc to unpin). Each line in the panel shows its number and timing as in Subtitle Edit for easy cross-checking: the segment itself is shared (segmentation differs between files), while numbers and timings inside are per-file.",
   tlHint: "Click the band or move the cursor — the comparison of that moment across all translations will appear here.",
-  pinnedNote: "📌 pinned (click again or Esc to unpin)"
+  pinnedNote: "📌 pinned (click again or Esc to unpin)",
+  tlShiftNote: "Comparison is already aligned by release shift: {list}. Blocks on the band sit in shared time, while numbers and timings in the captions are the original file timings (for cross-checking in Subtitle Edit)."
 }
 };
 function t(key, vars) {

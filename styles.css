@@ -147,6 +147,12 @@ table.rep tr.win td { background: rgba(101, 201, 149, .08); }
 .tl-cross[hidden] { display: none; }
 /* сравнение момента под полосой */
 #tl-detail { border: 1px solid var(--border); border-radius: 10px; background: var(--panel); padding: 12px 14px; margin-top: 10px; font-size: 13px; }
+/* затемнение внизу панели — подсказка, что внутри есть ещё текст и надо проскроллить.
+   Псевдоэлемент липнет к низу видимой области (sticky) и не добавляет высоты:
+   отрицательные отступы компенсируют его размер и паддинг панели. Класс tl-more
+   ставит JS: он есть только пока внизу скрыт текст (проверка scrollHeight/Top). */
+#tl-detail::after { content: ""; position: sticky; bottom: -12px; display: block; height: 48px; margin: -48px -14px -12px; background: linear-gradient(to bottom, transparent, var(--panel) 78%); pointer-events: none; opacity: 0; transition: opacity .25s ease; }
+#tl-detail.tl-more::after { opacity: 1; }
 .tl-seghead { font-size: 12px; color: var(--text2); margin-bottom: 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tl-segrow { margin-top: 10px; }
 /* реплика в панели: текст слева, № и время справа в одну строку как в Subtitle Edit;
@@ -173,6 +179,7 @@ mark { background: var(--mark); color: inherit; border-radius: 3px; padding: 0 2
 .qcard-top .score { font-size: 13px; flex-shrink: 0; min-width: 0; padding: 1px 8px; }
 .qcard.win .qcard-top h4 { color: var(--success); }
 .qcard .qscore { font-size: 13px; margin-bottom: 2px; }
+.qscore .best { color: var(--success); font-weight: 700; }
 .qcard .qrow { font-size: 12px; color: var(--text); border-top: 1px dashed var(--border); padding-top: 6px; margin-top: 6px; overflow-wrap: break-word; }
 .qcard .qrow b { color: var(--text2); font-weight: 600; font-size: 11px; text-transform: uppercase; letter-spacing: .06em; }
 /* подписи-заметки в отчёте — обычным шрифтом, без италика */

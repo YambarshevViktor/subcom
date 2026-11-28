@@ -4,6 +4,15 @@
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+/* Целые числа с группировкой разрядов неразрывным пробелом: 14469 → 14 469.
+   ru — пробел-неразрывник (U+00A0), en — запятая. Для процентов/дробей не применять. */
+function fmtInt(n) {
+  const v = Math.round(Number(n) || 0);
+  const neg = v < 0 ? "-" : "";
+  const digits = String(Math.abs(v));
+  const sep = (typeof S !== "undefined" && S.lang === "en") ? "," : " ";
+  return neg + digits.replace(/\B(?=(\d{3})+(?!\d))/g, sep);
+}
 const MAX_FILES = 10;
 const MAX_SIZE = 20 * 1024 * 1024;
 const EPS_MS = 350;          // допуск при склейке групп по времени
