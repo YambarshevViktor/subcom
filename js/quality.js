@@ -225,10 +225,18 @@ function coverageWordOf(pool, contentGroups) {
   const num = {}, denTotal = {};
   for (const f of pool) { num[f.id] = 0; }
   let den = 0;
+  // дословные повторы соседних реплик слов не добавляют — исключаем заранее
+  const dupCache = new Map();
+  for (const f of pool) {
+    try { dupCache.set(f.id, dupMarks(f).marks); }
+    catch (e) { dupCache.set(f.id, new Set()); }
+  }
   for (const g of contentGroups) {
     const per = [];
     const wmap = {};
     for (const it of g.items) {
+      const dm = dupCache.get(it.f);
+      if (dm && dm.has(it.c)) continue;
       const w = cueWords(it.c.text);
       wmap[it.f] = (wmap[it.f] || 0) + w;
     }
@@ -350,7 +358,8 @@ const MT_PHRASES = [
   { re: /о мой бог/i, hint: "«о мой бог» → калька oh my god, обычно «боже мой / господи»", hintEn: "“о мой бог” → calque of oh my god, usually “боже мой / господи”" },
   { re: /в конце дня/i, hint: "«в конце дня» → калька at the end of the day, обычно «в итоге»", hintEn: "“в конце дня” → calque of at the end of the day, usually “в итоге”" },
   { re: /я имею в виду/i, hint: "«я имею в виду» → частое I mean, проверьте — не через каждую реплику ли", hintEn: "“я имею в виду” → frequent I mean, check it is not in every other line" },
-  { re: /сделай это/i, hint: "«сделай это» → калька do it, обычно «давай / сделай так»", hintEn: "“сделай это” → calque of do it, usually “давай / сделай так”" },
+  // «сделай это» убрано: обычное русское повеление («просто сделай это»),
+  // а не калька — в отличие от «это имеет смысл» / «о мой бог».
   { re: /,[ \u00a0]*Я(?![А-Яа-яЁёA-Za-z])|[а-яё]\s+Я(?![А-Яа-яЁёA-Za-z])/, hint: "«Я» с заглавной посреди фразы → машинный след (живой пишет «я»)", hintEn: "capital “Я” mid-sentence → machine footprint (a live translator writes “я”)" },
 ];
 // \b не работает с кириллицей (для него она «не-слово», границы нет):
@@ -361,11 +370,48 @@ const MT_VY_RE = new RegExp(WB_LEAD + "(вы|вам|вас|вами|ваш|ва�
 const MT_TY_RE = new RegExp(WB_LEAD + "(ты|тебя|тебе|тобой|тобою|твой|твоя|твоё|твои|твоего|твоей|твоим)" + WB_TAIL, "gi");
 const MINE_RE = new RegExp(WB_LEAD + "(мой|моя|моё|мои|моего|моей|моим|моими)" + WB_TAIL, "i");
 function sdhOf(f) {
+  return sdhSoundsOf(f);
+}
+// Редакторские пометы — не SDH и не мусор: сноска [*...], помета песни
+// [Artist - Title], строка с ♪. Считаем отдельно, без штрафа.
+function isNoteCue(t) {
+  const s = String(t || "");
+  if (/[♪♫♬]/.test(s)) return true;
+  const m = s.match(/\[([^\]]*)\]/);
+  if (m) {
+    const inner = m[1];
+    if (inner.includes("*")) return true;
+    if (/[-—]/.test(inner)) return true;
+  }
+  // голая помета «Исполнитель - Название» без скобок: латиница с разделителем
+  // и без знака конца предложения (у живой реплики он обычно есть)
+  if (!/[А-Яа-яЁё]/.test(s) && /[A-Za-z]/.test(s) && / - | – | — /.test(s) && !/[.!?…]+$/.test(s.trim())) return true;
+  return false;
+}
+function notesOf(f) {
+  let foot = 0, song = 0, music = 0, italic = 0;
+  for (const c of f.cues) {
+    if (c.italic) italic++;
+    const t = String(c.text || "");
+    if (/[♪♫♬]/.test(t)) { music++; continue; }
+    const m = t.match(/\[([^\]]*)\]/);
+    if (!m) continue;
+    if (m[1].includes("*")) foot++;
+    else if (/[-—]/.test(m[1])) song++;
+  }
+  return { foot, song, music, italic, total: foot + song + music };
+}
+// SDH-звуки: описания звуков в скобках ([смех], [музыка], (вздох)).
+// Подписи спикеров («мужчина:», «ДЖОН:») — не SDH, это признак транскрипта:
+// они целиком уехали в детектор автоперевода (mtOf). Пометы редактора
+// (isNoteCue) — тоже не SDH.
+function sdhSoundsOf(f) {
   let n = 0;
   const ex = [];
   for (const c of f.cues) {
     const t = String(c.text || "");
-    const bracket = /\[.+?\]|♪|♫|♬/.test(t) || /^[^:\n]{1,30}:\s*\S/.test(t.replace(/\[.+?\]/g, ""));
+    if (isNoteCue(t)) continue;
+    const bracket = /\[.+?\]/.test(t);
     const snd = SDH_SOUND.test(t) && /[(\[].*[)\]]/.test(t);
     if (bracket || snd) { n++; if (ex.length < 2) ex.push({ t, c }); }
   }
@@ -397,6 +443,75 @@ function repeatOf(f) {
   }
   return { n, pct: f.cues.length ? n / f.cues.length : 0, ex };
 }
+// Кавычка/скобка, разорванная переносом на соседнюю реплику («... / ...» на стыке
+// катов, в песнях — норма), — это перенос, а не обрыв: пару с соседним разрывом
+// прощаем. Одиночный разрыв посреди текста — по-прежнему мусор.
+function splitForgiven(f) {
+  const sorted = [...f.cues].sort((a, b) => a.startMs - b.startMs);
+  const bad = sorted.map((c) => {
+    const t = String(c.text || "");
+    const q1 = (t.match(/«/g) || []).length, q2 = (t.match(/»/g) || []).length;
+    const b1 = (t.match(/\(/g) || []).length, b2 = (t.match(/\)/g) || []).length;
+    const dq = (t.match(/"/g) || []).length;
+    return (q1 !== q2 || b1 !== b2 || dq % 2 === 1);
+  });
+  const forgiven = new Set();
+  for (let i = 0; i < sorted.length; i++) {
+    if (!bad[i]) continue;
+    if ((i > 0 && bad[i - 1]) || (i + 1 < sorted.length && bad[i + 1])) forgiven.add(sorted[i]);
+  }
+  return forgiven;
+}
+// Дословный повтор соседней реплики того же файла («Привет» → «Привет»).
+// Ловим только явный глюк склейки: тексты совпадают дословно И реплики
+// налезают друг на друга или идут встык без паузы. Живой диалог
+// («— Да. — Да.», «Чё? — Чё?») так не висит: там между репликами пауза.
+// Штраф копеечный, главное — показать в разборе.
+function dupMarks(f) {
+  const sorted = [...f.cues].sort((a, b) => a.startMs - b.startMs);
+  const marks = new Set();
+  const ex = [];
+  let n = 0;
+  for (let i = 1; i < sorted.length; i++) {
+    const a = sorted[i - 1], b = sorted[i];
+    const na = normW(a.text), nb = normW(b.text);
+    if (!na || na !== nb) continue;
+    const gap = Math.min(b.startMs, b.endMs) - Math.max(a.startMs, a.endMs);
+    if (gap <= 0) {
+      n++;
+      marks.add(b);
+      if (ex.length < 2) ex.push({ t: String(b.text || ""), c: b });
+    }
+  }
+  return { n, ex, marks };
+}
+// Тон речи — только для показа, на балл не влияет: суховатый (канцелярит),
+// экспрессивный (много восклицаний) или нейтральный. Без словарей грубость
+// не измеряем: если тон у переводов разный — смотрите раздел 6 глазами.
+function toneOf(f, fm) {
+  let excl = 0;
+  for (const c of f.cues) if (/!/.test(String(c.text || ""))) excl++;
+  const exclShare = f.cues.length ? excl / f.cues.length : 0;
+  let label;
+  if (fm && fm.per1000 >= 4) label = t("toneBook");
+  else if (exclShare >= 0.12) label = t("toneHot");
+  else label = t("toneNeutral");
+  return { label, excl, exclShare };
+}
+// Плюс за проверяемое мастерство — видно и без оригинала: разметка закадра
+// курсивом, верхние титры, примечания редактора. Только если это меньшинство
+// (курсив <30%, титры <20% реплик) — заливку всего файла не награждаем.
+// Потолок +0.5: это ремесло, а не смысл.
+function craftOf(f, notes) {
+  const n = Math.max(1, f.cues.length);
+  let itN = 0, topN = 0;
+  for (const c of f.cues) { if (c.italic) itN++; if (c.posTop) topN++; }
+  let b = 0;
+  if (itN > 0 && itN / n <= 0.30) b += Math.min(0.3, itN * 0.01);
+  if (topN > 0 && topN / n <= 0.20) b += Math.min(0.2, topN * 0.02);
+  if (notes && notes.total > 0) b += Math.min(0.2, notes.total * 0.02);
+  return Math.round(Math.min(0.5, b) * 100) / 100;
+}
 function garbageOf(f) {
   let latin = 0, caps = 0;
   const latEx = [], capsEx = [];
@@ -405,8 +520,15 @@ function garbageOf(f) {
   let untr = 0;
   const untrEx = [];
   let tags = 0;
+  // смесь кириллицы и латиницы внутри одного слова (Cпэйсмэйкер) — опечатка
+  let mixed = 0;
+  const mixedEx = [];
+  const forg = splitForgiven(f);
   for (const c of f.cues) {
     const t = String(c.text || "");
+    if (/[А-Яа-яЁё][A-Za-z]|[A-Za-z][А-Яа-яЁё]/.test(t)) { mixed++; if (mixedEx.length < 2) mixedEx.push({ t, c }); }
+    // редакторские пометы (сноска [*...], песня [Artist - Title], ♪) — не мусор
+    if (isNoteCue(t)) continue;
     // реплика почти без кириллицы — не переведена вовсе (считаем отдельно
     // и строже, чем вкрапления: бренд в русском тексте ≠ неперевод)
     const lets = (t.match(/[А-Яа-яЁёA-Za-z]/g) || []).length;
@@ -421,7 +543,8 @@ function garbageOf(f) {
     const q1 = (t.match(/«/g) || []).length, q2 = (t.match(/»/g) || []).length;
     const b1 = (t.match(/\(/g) || []).length, b2 = (t.match(/\)/g) || []).length;
     const dq = (t.match(/"/g) || []).length;
-    if (q1 !== q2 || b1 !== b2 || dq % 2 === 1) { unclosed++; if (unEx.length < 2) unEx.push({ t, c }); }
+    // разрыв, закрытый соседней репликой, — перенос, а не обрыв (см. splitForgiven)
+    if (!forg.has(c) && (q1 !== q2 || b1 !== b2 || dq % 2 === 1)) { unclosed++; if (unEx.length < 2) unEx.push({ t, c }); }
     // разрешённое форматирование (<i>/<b>/<u>/<font>) — не мусор, остальное — да
     const noFmt = t.replace(/<\s*\/?\s*(b|i|u|font)[^>]*>/gi, "");
     if (/<[^>]+>/.test(noFmt) || /\\N/.test(t) || /\{[^}]*\\/.test(t)) tags++;
@@ -431,7 +554,8 @@ function garbageOf(f) {
   return { latin, latinPct: f.cues.length ? latin / f.cues.length : 0, latinPer1000: (latin / w1) * 1000, latEx,
     untr, untrPer1000: (untr / c1) * 1000, untrEx,
     caps, capsPct: f.cues.length ? caps / f.cues.length : 0, capsEx,
-    unclosed, unclosedPer1000: (unclosed / c1) * 1000, unEx, tags, tagsPer1000: (tags / c1) * 1000, rep };
+    unclosed, unclosedPer1000: (unclosed / c1) * 1000, unEx, tags, tagsPer1000: (tags / c1) * 1000,
+    mixed, mixedPer1000: (mixed / c1) * 1000, mixedEx, rep };
 }
 function formalOf(f) {
   let hits = 0;
@@ -568,6 +692,8 @@ const ISSUE_KEY = [
   [/^(Машинный стиль|Канцелярит:|Тяжёлые реплики|Machine-like style|Officialese:|Heavy lines)/, "nat"],
   [/^(Повторы|Repeats)/, "trash"],
   [/^(Хвост|Tail)/, "sync"],
+  [/^(Смешанные буквы|Mixed-script)/, "trash"],
+  [/^(Дубли соседних|Neighbor duplicates)/, "trash"],
   [/^(Сдвиг релиза|Release shift)/, "sync"],
   [/^(Заканчивается|Ends)/, "full"],
   [/^(Потери\/отсебятина|Подозрительно короткие|Калька:|Losses\/added text|Suspiciously short|Calque:)/, "acc"],
@@ -898,6 +1024,32 @@ function qualityOf(pool, groups, original, shifts, covW) {
   const medJ = MED(pairJ.map((p) => p.j).sort((x, y) => x - y)) || 0;
   const dupPairs = pairJ.filter((p) => p.j >= 0.5 && p.j > 1.5 * medJ).map((p) => [p.a, p.b]);
   const nn = numbersNamesOf(pool, contentGroups.length ? contentGroups : groups, original, shifts, dupPairs);
+  // уверенность без оригинала: насколько сильно переводы расходятся между собой.
+  // Среднее попарное расхождение (Жаккар по словам) по отрезкам: кто прав,
+  // машина без оригинала решить не может — при сильном расхождении потолок 9.
+  let avgDiv = 0;
+  {
+    let sum = 0, cnt = 0;
+    const cg = contentGroups.length ? contentGroups : groups;
+    for (const g of cg) {
+      const sets = [];
+      for (const f of pool) {
+        const jt = g.items.filter((it) => it.f === f.id).map((it) => it.c.text).join("\n");
+        const w = wordsOf(jt);
+        if (w.length) sets.push(new Set(w));
+      }
+      if (sets.length < 2) continue;
+      for (let i = 0; i < sets.length; i++) for (let j = i + 1; j < sets.length; j++) {
+        let inter = 0;
+        sets[i].forEach((w) => { if (sets[j].has(w)) inter++; });
+        const uni = sets[i].size + sets[j].size - inter;
+        sum += uni ? 1 - inter / uni : 0;
+        cnt++;
+      }
+    }
+    avgDiv = cnt ? sum / cnt : 0;
+  }
+  const lowConfCap = !original && avgDiv > 0.6;
   const Q = {};
   for (const f of pool) {
     const issues = [];
@@ -938,8 +1090,14 @@ function qualityOf(pool, groups, original, shifts, covW) {
     if (g.latinPer1000 > 8) { q -= Math.min(2, g.latinPer1000 / 20); issues.push({ l: g.latinPer1000 > 20 ? "bad" : "warn", t: t("issLatin", { n: fmtInt(g.latin), p: Math.round(g.latinPct * 100), ex: g.latEx[0] ? g.latEx[0].t.slice(0, 60) : "" }) }); }
     if (g.untrPer1000 > 2) { q -= Math.min(2, g.untrPer1000 / 12); issues.push({ l: g.untrPer1000 > 10 ? "bad" : "warn", t: t("issUntr", { n: fmtInt(g.untr), ex: g.untrEx[0] ? g.untrEx[0].t.slice(0, 60) : "" }) }); }
     if (g.capsPct > 0.05) { q -= 1; issues.push({ l: "warn", t: t("issCaps", { n: fmtInt(g.caps) }) }); }
-    if (g.unclosedPer1000 > 2) { q -= Math.min(1.5, g.unclosedPer1000 / 10); issues.push({ l: g.unclosedPer1000 > 8 ? "bad" : "warn", t: t("issUnclosed", { n: fmtInt(g.unclosed) }) }); }
+    if (g.unclosedPer1000 > 2) { q -= Math.min(1.5, g.unclosedPer1000 / 10); issues.push({ l: g.unclosedPer1000 > 8 ? "bad" : "warn", t: t("issUnclosed", { n: fmtInt(g.unclosed), ex: g.unEx[0] ? g.unEx[0].t.slice(0, 60) : "" }) }); }
     if (g.tagsPer1000 > 2) { q -= 0.5; issues.push({ l: "warn", t: t("issTags", { n: fmtInt(g.tags) }) }); }
+    // смесь кириллицы и латиницы в одном слове (Cпэйсмэйкер) — опечатка
+    if (g.mixedPer1000 > 2) { q -= 0.5; issues.push({ l: "warn", t: t("issMixed", { n: fmtInt(g.mixed), ex: g.mixedEx[0] ? g.mixedEx[0].t.slice(0, 60) : "" }) }); }
+    // дословный повтор соседней реплики с налезом/паузой <0.4 с — глюк склейки
+    // (обычный диалог с нормальными паузами не трогаем, см. dupMarks)
+    const dup = dupMarks(f);
+    if (dup.n > 0) { q -= Math.min(0.25, dup.n * 0.25); issues.push({ l: "warn", t: t("issDup", { n: fmtInt(dup.n), ex: dup.ex[0] ? dup.ex[0].t.slice(0, 60) : "" }) }); }
     // повторы речи («Тяни! Тяни!», «Да-да-да!») — голос персонажа: считаем для
     // показа в строке мусора, но не штрафуем (см. Инфо).
     const fm = formalOf(f);
@@ -967,7 +1125,29 @@ function qualityOf(pool, groups, original, shifts, covW) {
     if (mt.isMT) { q -= 1.5; issues.push({ l: "bad", t: t("issMt", { s: mt.score, v: mt.verdict }) }); }
     q = Math.max(0, Math.min(10, Math.round(q * 10) / 10));
     issues.forEach((is) => { is.k = keyOfIssue(is.t); });
-    Q[f.id] = { q, issues, sdh, sync: sy, syncNote, garbage: g, formal: fm, acc, mt, fullNote, rw, cov, nn: rnn };
+    Q[f.id] = { q, issues, sdh, sync: sy, syncNote, garbage: g, formal: fm, acc, mt, fullNote, rw, cov, nn: rnn,
+      notes: notesOf(f), tone: toneOf(f, fm), dup, noOrig: !original, lowConf: false, toneDiff: false, foreignDiv: false, craft: 0 };
+  }
+  // второй проход по пулу: расхождение тона и чужих вкраплений видно только в сравнении.
+  // Тон и чужой слой — только показ, на балл не влияют.
+  const toneLabels = new Set(pool.map((f) => Q[f.id].tone.label));
+  const latCounts = pool.map((f) => Q[f.id].garbage.latin);
+  const latMax = Math.max.apply(null, latCounts.concat([0]));
+  const latMin = Math.min.apply(null, latCounts.concat([0]));
+  const foreignDiv = latMax >= 3 && latMax > 2 * latMin + 1;
+  for (const f of pool) {
+    Q[f.id].toneDiff = toneLabels.size > 1;
+    Q[f.id].foreignDiv = foreignDiv;
+    if (lowConfCap) {
+      Q[f.id].q = Math.max(0, Math.min(9, Math.round(Q[f.id].q * 10) / 10));
+      Q[f.id].lowConf = true;
+    }
+    // плюс за проверяемое мастерство — поверх колпака: разметку видно и без оригинала
+    const cr = craftOf(f, Q[f.id].notes);
+    if (cr > 0) {
+      Q[f.id].craft = cr;
+      Q[f.id].q = Math.round(Math.min(10, Q[f.id].q + cr) * 10) / 10;
+    }
   }
   return Q;
 }

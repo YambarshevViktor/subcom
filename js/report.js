@@ -64,10 +64,13 @@ function cueFlags(c) {
   if (f) return f;
   const t = String(c.text || "");
   const tt = t.trim();
+  // пометы редактора — не грязь: единый определитель из qualityOf,
+  // чтобы полоска и смысл считали одинаково
+  const isNote = (typeof isNoteCue === "function") && isNoteCue(t);
   const strip = t.replace(/\[.+?\]/g, "");
-  const sdh = (/\[.+?\]|♪|♫|♬/.test(t) || /^[^:\n]{1,30}:\s*\S/.test(strip) ||
+  const sdh = (!isNote) && (/\[.+?\]/.test(t) ||
     (SDH_SOUND.test(t) && /[(\[].*[)\]]/.test(t))) ? 1 : 0;
-  const latin = /[A-Za-z]{4,}/.test(t) ? 1 : 0;
+  const latin = (!isNote) && /[A-Za-z]{4,}/.test(t) ? 1 : 0;
   const letters = (t.match(/[А-Яа-яЁёA-Za-z]/g) || []).length;
   const up = (t.match(/[А-ЯЁA-Z]/g) || []).length;
   const caps = (letters >= 12 && up / Math.max(1, letters) > 0.7) ? 1 : 0;
@@ -534,6 +537,13 @@ function renderArticle(groups, rows, ver, shifts) {
     // 2. SDH
     h += '<div class="qrow">' + t("qSdh", { v: esc(q.sdh.verdict), n: fmtInt(q.sdh.n), p: Math.round(q.sdh.pct * 100) }) +
       (q.sdh.ex.length ? t("qSdhEx", { ex: esc(q.sdh.ex[0].t.slice(0, 80)) }) : "") + "." + w("sdh") + "</div>";
+    // пометы редактора — только показ, без штрафа
+    // строка есть в каждой карточке: пустые считаются одинаково, сравнивать удобно
+    if (q.notes) {
+      h += '<div class="qrow">' + (q.notes.total > 0
+        ? t("qNotes", { foot: fmtInt(q.notes.foot), song: fmtInt(q.notes.song), it: fmtInt(q.notes.italic) })
+        : t("qNotesNone")) + "</div>";
+    }
     // 3. синхрон
     h += '<div class="qrow">' + t("qSync", { sh: ((q.sync.shift || 0) / 1000).toFixed(1), med: (q.sync.med / 1000).toFixed(1), mad: (q.sync.mad / 1000).toFixed(1) }) + w("sync") + "</div>";
     // 4. точность
@@ -551,12 +561,35 @@ function renderArticle(groups, rows, ver, shifts) {
     // 6. мусор
     const g = q.garbage;
     h += '<div class="qrow">' + t("qTrash", { l: fmtInt(g.latin), c: fmtInt(g.caps), u: fmtInt(g.unclosed), g: fmtInt(g.tags), r: fmtInt(g.rep ? g.rep.n : 0) }) + w("trash") + "</div>";
+    // тон речи и чужой слой — только показ, на балл не влияют
+    if (q.tone) {
+      h += '<div class="qrow">' + t("qTone", { v: esc(q.tone.label), diff: q.toneDiff ? t("toneDiff") : "" }) + "</div>";
+    }
+    if (q.foreignDiv) {
+      const lats = rows.map((r) => r.q.garbage.latin);
+      h += '<div class="qrow">' + t("qForeign", { mx: fmtInt(Math.max.apply(null, lats)), mn: fmtInt(Math.min.apply(null, lats)) }) + "</div>";
+    }
+    else {
+      h += '<div class="qrow">' + t("qForeignSame") + "</div>";
+    }
+    // мастерство разметки — маленький плюс поверх колпака (видно и без оригинала);
+    // строка есть всегда, чтобы карточки шли параллельно
+    if (q.craft > 0) {
+      h += '<div class="qrow">' + t("qCraft", { b: q.craft.toFixed(1), it: fmtInt(q.notes.italic), top: fmtInt(f.tech.topCount), n: fmtInt(q.notes.total) }) + "</div>";
+    }
+    else {
+      h += '<div class="qrow">' + t("qCraftNone") + "</div>";
+    }
     // 7. автоперевод — главный ответ на «почему дословный выше живого»
     if (q.mt) {
       let m = t("qMt", { v: esc(q.mt.verdict), s: q.mt.score, sp: fmtInt(q.mt.speaker), ij: fmtInt(q.mt.interj), vy: fmtInt(q.mt.vy), ty: fmtInt(q.mt.ty), mirror: q.mt.mirror ? t("qMtMirror") : "" });
       if (q.mt.speakerEx.length) m += t("qMtExSpk", { ex: esc(q.mt.speakerEx[0].t.slice(0, 70)) });
       else if (q.mt.phraseHits.length) m += t("qMtExHint", { hint: esc(q.mt.phraseHits[0].hint) });
       h += '<div class="qrow">' + m + w("mt") + "</div>";
+    }
+    // уверенность — только без оригинала: точность не проверена
+    if (q.noOrig) {
+      h += '<div class="qrow">' + t("qConf", { v: q.lowConf ? t("qConfLow") : t("qConfBase") }) + "</div>";
     }
     h += "</div>";
   });

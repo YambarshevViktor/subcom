@@ -171,7 +171,9 @@ mark { background: var(--mark); color: inherit; border-radius: 3px; padding: 0 2
 .qgrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 10px; margin: 12px 0; }
 .qcard { border: 1px solid var(--border); background: var(--panel); border-radius: 10px; padding: 12px 14px; font-size: 13px; display: flex; flex-direction: column; }
 @supports (grid-template-rows: subgrid) {
-  .qcard { display: grid; grid-template-rows: subgrid; grid-row: span 10; }
+  /* запас строк: карточки раздела 5 — до 14 детей (шапка + смысл + примечания/тон/мастерство/уверенность),
+     раздела 1 — меньше; лишний span не вредит, нехватка даёт наезды строк */
+  .qcard { display: grid; grid-template-rows: subgrid; grid-row: span 15; }
 }
 .qcard.win { border-color: var(--success); }
 .qcard-top { display: flex; align-items: flex-start; gap: 8px; margin-bottom: 6px; min-width: 0; }
