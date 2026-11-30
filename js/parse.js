@@ -117,6 +117,14 @@ function detectAuthor(text, fn) {
   const norm = (s) => String(s ?? "").replace(/[\u200e\u200f\ufeff\u200b]/g, "");
   const KEY = /(перевод|переведен|адаптац|субтитр|автор|студи|редакц|синхрон|тайминг|оформлен|корректор|translat|subtitl|sync|author|caption)/i;
   const CUE_LIKE = (s) => /^\d+$/.test(s) || /\d{2}:\d{2}:\d{2}/.test(s) || /--?>/.test(s) || /^(Dialogue|Comment|NOTE|WEBVTT)/i.test(s);
+  // Ключ вне скобок: «перевод с непальского» внутри […] — глоссарий в реплике, а не кредит.
+  const keyHit = (s) => KEY.test(s.replace(/\[[^\]]*\]/g, " ").replace(/\([^)]*\)/g, " "));
+  // Кандидат на «автор строкой ниже»: не тайминг, не нумерованный список («1. …»), не реплика («— …»).
+  const nxOk = (s) => {
+    if (!s) return false;
+    const x = s.trim();
+    return !!x && !CUE_LIKE(x) && !/^\d+[.)\]]\s/.test(x) && !/^[-–—]\s/.test(x);
+  };
   const clean = (v) => v.trim()
     .replace(/[\u200e\u200f\ufeff\u200b]/g, "")
     .replace(/<[^>]*>/g, " ")
@@ -127,7 +135,7 @@ function detectAuthor(text, fn) {
     .split(/\s*[|]\s*/)[0]
     .replace(/^[*~"'," + "."«\[(\s©ⓒ]+|[*~"'»\])\s©ⓒ]+$/g, '').replace(/[.,:;\s—–-]+$/, '')
     .replace(/\s{2,}/g, " ").slice(0, 120).trim();
-  const bad = (v) => v.length < 2 || /^\d+$/.test(v) || /^(srt|vtt|ass|ssa|webvtt)$/i.test(v) || /\d{2}:\d{2}:\d{2}/.test(v) || /--?>/.test(v) || /^(\u0441\u0442\u0443\u0434\u0438(\u044f|\u0439|\u044e|\u0438)|\u0441\u0442\u0443\u0434\u0438\u0435\u0439|\u043a\u043e\u043c\u0430\u043d\u0434\u0430|\u043a\u043e\u043c\u0430\u043d\u0434\u043e\u0439|\u0433\u0440\u0443\u043f\u043f\u0430|\u0433\u0440\u0443\u043f\u043f\u043e\u0439|\u043a\u0430\u043d\u0430\u043b|\u043a\u0430\u043d\u0430\u043b\u043e\u043c|\u043a\u0430\u043d\u0430\u043b[а-яё]*|\u0442\u0433-канала?[а-яё]*)$/i.test(v);
+  const bad = (v) => v.length < 2 || /^\d+$/.test(v) || /^\d+[.)\]]\s/.test(v) || /^(srt|vtt|ass|ssa|webvtt)$/i.test(v) || /\d{2}:\d{2}:\d{2}/.test(v) || /--?>/.test(v) || /^(\u0441\u0442\u0443\u0434\u0438(\u044f|\u0439|\u044e|\u0438)|\u0441\u0442\u0443\u0434\u0438\u0435\u0439|\u043a\u043e\u043c\u0430\u043d\u0434\u0430|\u043a\u043e\u043c\u0430\u043d\u0434\u043e\u0439|\u0433\u0440\u0443\u043f\u043f\u0430|\u0433\u0440\u0443\u043f\u043f\u043e\u0439|\u043a\u0430\u043d\u0430\u043b|\u043a\u0430\u043d\u0430\u043b\u043e\u043c|\u043a\u0430\u043d\u0430\u043b[а-яё]*|\u0442\u0433-канала?[а-яё]*)$/i.test(v);
   // Смотрим шире: начало + большой хвост, чтобы титры в конце (как cue 1918) точно попали в проверку.
   // Для больших файлов хвост 300 строк ≈ последние ~70-80 реплик.
   const edge = all.slice(0, 80).concat(all.slice(-300));
@@ -159,7 +167,7 @@ function detectAuthor(text, fn) {
         const bv = clean(bym[1]);
         if (!bad(bv)) return bv;
         const nxb = (edge[i + 1] || "").trim();
-        if (!bv && nxb && !CUE_LIKE(nxb)) {
+        if (!bv && nxOk(nxb)) {
           const bv2 = clean(nxb);
           if (!bad(bv2)) return bv2;
         }
@@ -168,7 +176,7 @@ function detectAuthor(text, fn) {
       // Строка-кредит без автора на ней же: «Перевод ТГ-канала» / «Перевод:» — автор строкой ниже.
       if (/^\s*(?:перевод(?:\s+(?:тг-канала?[а-яё]*|студи[яйюеёией]+|команд[ауыойех]+|групп[ауыойех]+|канал[а-яё]*|фильма|сериала))?|переведен[оаяы]|субтитры|автор(?:\s+перевода)?)\s*[:.]?\s*$/i.test(ln) && KEY.test(ln)) {
         const nx0raw = (edge[i + 1] || "").trim();
-        if (nx0raw && !CUE_LIKE(nx0raw)) {
+        if (nxOk(nx0raw)) {
           const dm0 = norm(nx0raw).match(/^(?:Dialogue|Comment):(?:[^,]*,){9}\s*(.*)$/i);
           const nx0 = dm0 ? dm0[1].replace(/\\N/g, " ").replace(/\{[^}]*\}/g, "") : nx0raw;
           const nv0 = clean(nx0);
@@ -181,9 +189,9 @@ function detectAuthor(text, fn) {
       let m = ln.match(/^(.{2,60}?)\s*[:=]\s*(.*)$/);
       if (!m) {
         const dd = ln.match(/^(.{2,60}?)\s+[—–-]\s+(.*)$/);
-        if (dd && KEY.test(dd[1])) m = dd;
+        if (dd && keyHit(dd[1])) m = dd;
       }
-      if (!m || !KEY.test(m[1])) continue;
+      if (!m || !keyHit(m[1])) continue;
       let v = clean(m[2]);
       if (bad(v)) {
       const pm = m[1].match(/(?:\u043f\u0435\u0440\u0435\u0432\u0435\u0434\u0435\u043d[\u043e\u0430\u044b])\s+([^\n\r:;]{2,120})\s*$/i);
@@ -192,11 +200,11 @@ function detectAuthor(text, fn) {
           if (!bad(pv)) return pv;
         }
         const nx = (edge[i + 1] || "").trim();
-        if (nx && !/^\d+$/.test(nx) && !/\d{2}:\d{2}:\d{2}/.test(nx) && !/--?>/.test(nx)) v = clean(nx);
+        if (nxOk(nx)) v = clean(nx);
       } else if (/[,;]\s*$/.test(m[2]) || /\bи\s*$/.test(m[2])) {
         // Список авторов разорван переносом строк: «…one inch tall,\nDARK Subs и …» — доклеиваем.
         const nx = (edge[i + 1] || "").trim();
-        if (nx && !CUE_LIKE(nx)) {
+        if (nxOk(nx)) {
           const sep = /,\s*$/.test(m[2]) ? ", " : " ";
           const glued = clean(v + sep + nx);
           if (!bad(glued)) v = glued;
