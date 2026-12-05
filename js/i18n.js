@@ -199,6 +199,7 @@ ru: {
   sec6h: "6. Порепличное сравнение",
   note6: "Одна сплошная полоса — весь фильм, стоит на экране пока скроллите вниз. Каждая строка — один файл, название поверх строки; чем сильнее расходятся переводы, тем плотнее блок. <span class=\"tl-legend-dec\">Зелёным на верхней строке</span> — отрезки с наибольшим вкладом в итог (пропуски у остальных, меньше языковых признаков, синхрон). Нажмите на отрезок, чтобы закрепить его — закреплённый не меняется при наведении, можно спокойно скроллить и читать переводы ниже (повторный клик или Esc — открепить). В панели у каждой реплики показаны её № и время как в Subtitle Edit — удобно сверять с открытым файлом: отрезок у нас общий (нарезка у файлов разная), а № и тайминги внутри — свои для каждого файла.",
   tlHint: "Нажмите на полосу или двигайте курсор — здесь появится сравнение этого момента во всех переводах.",
+  sameRowNote: "Одинаковые строки во всех карточках приглушены серым — смотрите на различия.",
   pinnedNote: "📌 закреплено (повторный клик или Esc — открепить)",
   tlShiftNote: "Сравнение уже выровнено по сдвигу релиза: {list}. На полосе блоки стоят в общем времени, а № и тайминги в подписях — оригинальные из файлов (для сверки в Subtitle Edit)."
 },
@@ -399,6 +400,7 @@ en: {
   sec6h: "6. Line-by-line comparison",
   note6: "One solid band — the whole film, staying on screen while you scroll down. Each row is one file, its name over the row; the more translations diverge, the denser the block. <span class=\"tl-legend-dec\">Green on the top row</span> marks segments with the largest contribution to the total (gaps in others, cleaner text, sync). Click a segment to pin it — a pinned segment does not change on hover, so you can calmly scroll and read the translations below (click again or Esc to unpin). Each line in the panel shows its number and timing as in Subtitle Edit for easy cross-checking: the segment itself is shared (segmentation differs between files), while numbers and timings inside are per-file.",
   tlHint: "Click the band or move the cursor — the comparison of that moment across all translations will appear here.",
+  sameRowNote: "Identical rows across all cards are dimmed grey — focus on the differences.",
   pinnedNote: "📌 pinned (click again or Esc to unpin)",
   tlShiftNote: "Comparison is already aligned by release shift: {list}. Blocks on the band sit in shared time, while numbers and timings in the captions are the original file timings (for cross-checking in Subtitle Edit)."
 }

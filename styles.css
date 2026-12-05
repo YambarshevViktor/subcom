@@ -184,6 +184,9 @@ mark { background: var(--mark); color: inherit; border-radius: 3px; padding: 0 2
 .qscore .best { color: var(--success); font-weight: 700; }
 .qcard .qrow { font-size: 12px; color: var(--text); border-top: 1px dashed var(--border); padding-top: 6px; margin-top: 6px; overflow-wrap: break-word; }
 .qcard .qrow b { color: var(--text2); font-weight: 600; font-size: 11px; text-transform: uppercase; letter-spacing: .06em; }
+/* одинаковые строки во всех карточках — приглушаем, чтобы видеть различия */
+.qcard .qscore.same, .qcard .qrow.same { opacity: .55; }
+.qcard .qrow.same b { color: inherit; }
 /* подписи-заметки в отчёте — обычным шрифтом, без италика */
 .article p.tiny { font-style: normal; }
 

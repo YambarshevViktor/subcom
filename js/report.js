@@ -385,6 +385,9 @@ function renderArticle(groups, rows, ver, shifts) {
   const hl = (v, on) => (on ? '<span class="best">' + v + "</span>" : v);
   const isBestT = (r) => r.score >= bestT - 1e-9;
   const isBestS = (r) => r.qscore >= bestS - 1e-9;
+  // Одинаковые строки во всех карточках приглушаем (.same): глаз видит различия.
+  // Сравниваем готовые HTML строк дословно: что выглядит одинаково, то и серое.
+  const allSame = (arr) => arr.length > 1 && arr.every((v) => v != null && v === arr[0]);
   const total = groups.length;
   const missingTotal = groups.filter((g) => rows.some((r) => !g.items.some((it) => it.f === r.f.id)) && g.items.length < rows.length + (S.original ? 1 : 0)).length;
   const date = new Date().toLocaleString(S.lang === "en" ? "en-US" : "ru-RU");
@@ -424,22 +427,43 @@ function renderArticle(groups, rows, ver, shifts) {
   }
 
   /* 1. коротко — карточками как в разделе 5 */
-  h += '<h3 id="sec1">' + esc(t("sec1h")) + '</h3><div class="qgrid">';
-  rows.forEach((r, i) => {
-    h += '<div class="qcard' + (i === 0 ? " win" : "") + '"><div class="qcard-top"><span class="score ' + scoreCls(r.final) + '">' + r.final.toFixed(1) + "</span><h4>" + esc(r.f.fileName) + "</h4></div>";
-    h += '<div class="qscore">' + t("cardTechSense", { t: hl(r.score.toFixed(1), isBestT(r)), s: hl(r.qscore.toFixed(1), isBestS(r)), v: r.final.toFixed(1) }) + "</div>";
-    h += '<div class="qrow">' + t("cardAuthor", { a: esc(authorFull(r.f)) }) + "</div>";
-    // Стиль скрыт до доработки: h += '<div class="qrow">' + t("cardStyle", { s: t(styleOf(r.f, r.q)) }) + "</div>";
-    if (r.q && r.q.mt) h += '<div class="qrow">' + t("cardMt", { v: (r.q.mt.isMT ? "⛔ " : "") + esc(r.q.mt.verdict) + (r.q.mt.isMT ? " (" + t("footprint") + " " + r.q.mt.score + ")" : "") }) + "</div>";
-    h += '<div class="qrow">' + t("cardCov", { p: Math.round(r.coverage * 100), c: r.f.tech.avgCps.toFixed(1), h: fmtInt(r.f.tech.highCpsCount) }) + "</div>";
-    if (r.q) h += '<div class="qrow">' + t("cardSense", { sdh: esc(r.q.sdh.verdict), sy: esc(r.q.syncNote), fn: esc(r.q.fullNote) }) + "</div>";
+  // двухпроходно: сначала строки, потом флаг same (дословно одинаковые — серые)
+  const s1 = rows.map((r) => {
+    const o = {};
+    o.techSense = t("cardTechSense", { t: hl(r.score.toFixed(1), isBestT(r)), s: hl(r.qscore.toFixed(1), isBestS(r)), v: r.final.toFixed(1) });
+    o.author = t("cardAuthor", { a: esc(authorFull(r.f)) });
+    o.mt = (r.q && r.q.mt) ? t("cardMt", { v: (r.q.mt.isMT ? "⛔ " : "") + esc(r.q.mt.verdict) + (r.q.mt.isMT ? " (" + t("footprint") + " " + r.q.mt.score + ")" : "") }) : null;
+    o.cov = t("cardCov", { p: Math.round(r.coverage * 100), c: r.f.tech.avgCps.toFixed(1), h: fmtInt(r.f.tech.highCpsCount) });
+    o.sense = r.q ? t("cardSense", { sdh: esc(r.q.sdh.verdict), sy: esc(r.q.syncNote), fn: esc(r.q.fullNote) }) : null;
     if (S.original && covOrig[r.f.id] != null) {
       const oW = S.original.tech.totalWords, om = oW - Math.round(covOrig[r.f.id] * oW);
-      h += '<div class="qrow">' + t("cardOrig", { m: fmtInt(om), n: fmtInt(oW) }) + "</div>";
-    }
+      o.orig = t("cardOrig", { m: fmtInt(om), n: fmtInt(oW) });
+    } else o.orig = null;
+    return o;
+  });
+  const s1same = {
+    techSense: allSame(s1.map((o) => o.techSense)),
+    author: allSame(s1.map((o) => o.author)),
+    mt: allSame(s1.map((o) => o.mt)),
+    cov: allSame(s1.map((o) => o.cov)),
+    sense: allSame(s1.map((o) => o.sense)),
+    orig: allSame(s1.map((o) => o.orig)),
+  };
+  h += '<h3 id="sec1">' + esc(t("sec1h")) + '</h3><div class="qgrid">';
+  rows.forEach((r, i) => {
+    const o = s1[i];
+    h += '<div class="qcard' + (i === 0 ? " win" : "") + '"><div class="qcard-top"><span class="score ' + scoreCls(r.final) + '">' + r.final.toFixed(1) + "</span><h4>" + esc(r.f.fileName) + "</h4></div>";
+    h += '<div class="qscore' + (s1same.techSense ? " same" : "") + '">' + o.techSense + "</div>";
+    h += '<div class="qrow' + (s1same.author ? " same" : "") + '">' + o.author + "</div>";
+    // Стиль скрыт до доработки: h += '<div class="qrow">' + t("cardStyle", { s: t(styleOf(r.f, r.q)) }) + "</div>";
+    if (o.mt != null) h += '<div class="qrow' + (s1same.mt ? " same" : "") + '">' + o.mt + "</div>";
+    h += '<div class="qrow' + (s1same.cov ? " same" : "") + '">' + o.cov + "</div>";
+    if (o.sense != null) h += '<div class="qrow' + (s1same.sense ? " same" : "") + '">' + o.sense + "</div>";
+    if (o.orig != null) h += '<div class="qrow' + (s1same.orig ? " same" : "") + '">' + o.orig + "</div>";
     h += "</div>";
   });
   h += "</div>";
+  h += '<p class="tiny">' + esc(t("sameRowNote")) + "</p>";
   const second = rows[1];
   const gap = second ? t("verdictGap", { s: esc(second.f.fileName), a: esc(authorFull(second.f)), d: (win.final - second.final).toFixed(1) }) : "";
   const tie = second && Math.abs(win.final - second.final) < 0.049;
@@ -524,76 +548,79 @@ function renderArticle(groups, rows, ver, shifts) {
   h += '<h3 id="sec5">' + esc(t("sec5h")) + "</h3>";
   h += '<p class="tiny">' + esc(t("note5head")) + "</p>";
   /* 5. смысл и язык — карточки, 7 критериев внутри каждой */
-  h += '<div class="qgrid">';
-  rows.forEach((r, i) => {
+  // двухпроходно: сначала все строки карточек, потом same-флаги
+  const s5 = rows.map((r) => {
     const q = r.q, f = r.f;
     const w = (k) => (q.issues || []).filter((x) => x.k === k)
       .map((x) => "<br>" + (x.l === "bad" ? "⛔ " : "⚠️ ") + esc(x.t)).join("");
-    h += '<div class="qcard' + (i === 0 ? " win" : "") + '"><div class="qcard-top"><span class="score ' + scoreCls(r.final) + '">' + r.final.toFixed(1) + "</span><h4>" + esc(f.fileName) + "</h4></div>";
-    h += '<div class="qscore">' + t("qscoreLine", { q: hl(r.qscore.toFixed(1), isBestS(r)), s: hl(r.score.toFixed(1), isBestT(r)), v: r.final.toFixed(1) }) +
-      (!q.issues.length ? esc(t("senseClean")) : "") + "</div>";
-    // 1. полнота
-    h += '<div class="qrow">' + t("qFull", { p: q.cov != null ? Math.round(q.cov * 100) : 100, w: fmtInt(f.tech.totalWords) }) + w("full") + "</div>";
-    // 2. SDH
-    h += '<div class="qrow">' + t("qSdh", { v: esc(q.sdh.verdict), n: fmtInt(q.sdh.n), p: Math.round(q.sdh.pct * 100) }) +
-      (q.sdh.ex.length ? t("qSdhEx", { ex: esc(q.sdh.ex[0].t.slice(0, 80)) }) : "") + "." + w("sdh") + "</div>";
-    // пометы редактора — только показ, без штрафа
-    // строка есть в каждой карточке: пустые считаются одинаково, сравнивать удобно
-    if (q.notes) {
-      h += '<div class="qrow">' + (q.notes.total > 0
-        ? t("qNotes", { foot: fmtInt(q.notes.foot), song: fmtInt(q.notes.song), it: fmtInt(q.notes.italic) })
-        : t("qNotesNone")) + "</div>";
-    }
-    // 3. синхрон
-    h += '<div class="qrow">' + t("qSync", { sh: ((q.sync.shift || 0) / 1000).toFixed(1), med: (q.sync.med / 1000).toFixed(1), mad: (q.sync.mad / 1000).toFixed(1) }) + w("sync") + "</div>";
-    // 4. точность
+    const o = {};
+    o.score = t("qscoreLine", { q: hl(r.qscore.toFixed(1), isBestS(r)), s: hl(r.score.toFixed(1), isBestT(r)), v: r.final.toFixed(1) }) +
+      (!q.issues.length ? esc(t("senseClean")) : "");
+    o.full = t("qFull", { p: q.cov != null ? Math.round(q.cov * 100) : 100, w: fmtInt(f.tech.totalWords) }) + w("full");
+    o.sdh = t("qSdh", { v: esc(q.sdh.verdict), n: fmtInt(q.sdh.n), p: Math.round(q.sdh.pct * 100) }) +
+      (q.sdh.ex.length ? t("qSdhEx", { ex: esc(q.sdh.ex[0].t.slice(0, 80)) }) : "") + "." + w("sdh");
+    o.notes = q.notes ? (q.notes.total > 0
+      ? t("qNotes", { foot: fmtInt(q.notes.foot), song: fmtInt(q.notes.song), it: fmtInt(q.notes.italic) })
+      : t("qNotesNone")) : null;
+    o.sync = t("qSync", { sh: ((q.sync.shift || 0) / 1000).toFixed(1), med: (q.sync.med / 1000).toFixed(1), mad: (q.sync.mad / 1000).toFixed(1) }) + w("sync");
     if (q.acc) {
       let acc = t("qAcc", { r: q.acc.medR.toFixed(2), p: Math.round(q.acc.extrShare * 100) });
       if (q.acc.calques.length) acc += t("qAccCalq", { list: q.acc.calques.map((c) => esc(c.label)).join("; ") });
       if (q.acc.extr.length) acc += t("qAccEx", { m: esc(q.acc.extr[0].m.slice(0, 70)), o: esc(q.acc.extr[0].o.slice(0, 70)) });
-      h += '<div class="qrow">' + acc + w("acc") + "</div>";
+      o.acc = acc + w("acc");
     } else {
-      h += '<div class="qrow">' + t("qAccNo") + "</div>";
+      o.acc = t("qAccNo");
     }
-    // 5. естественность
-    h += '<div class="qrow">' + t("qNat", { n: fmtInt(q.formal.hits) }) +
-      (q.formal.ex.length ? t("qNatEx", { ex: esc(q.formal.ex[0].t.slice(0, 60)), hint: esc(q.formal.ex[0].hint) }) : "") + "." + w("nat") + "</div>";
-    // 6. мусор
-    const g = q.garbage;
-    h += '<div class="qrow">' + t("qTrash", { l: fmtInt(g.latin), c: fmtInt(g.caps), u: fmtInt(g.unclosed), g: fmtInt(g.tags), r: fmtInt(g.rep ? g.rep.n : 0) }) + w("trash") + "</div>";
-    // тон речи и чужой слой — только показ, на балл не влияют
-    if (q.tone) {
-      h += '<div class="qrow">' + t("qTone", { v: esc(q.tone.label), diff: q.toneDiff ? t("toneDiff") : "" }) + "</div>";
-    }
+    o.nat = t("qNat", { n: fmtInt(q.formal.hits) }) +
+      (q.formal.ex.length ? t("qNatEx", { ex: esc(q.formal.ex[0].t.slice(0, 60)), hint: esc(q.formal.ex[0].hint) }) : "") + "." + w("nat");
+    const gg = q.garbage;
+    o.trash = t("qTrash", { l: fmtInt(gg.latin), c: fmtInt(gg.caps), u: fmtInt(gg.unclosed), g: fmtInt(gg.tags), r: fmtInt(gg.rep ? gg.rep.n : 0) }) + w("trash");
+    o.tone = q.tone ? t("qTone", { v: esc(q.tone.label), diff: q.toneDiff ? t("toneDiff") : "" }) : null;
     if (q.foreignDiv) {
-      const lats = rows.map((r) => r.q.garbage.latin);
-      h += '<div class="qrow">' + t("qForeign", { mx: fmtInt(Math.max.apply(null, lats)), mn: fmtInt(Math.min.apply(null, lats)) }) + "</div>";
+      const lats = rows.map((rr) => rr.q.garbage.latin);
+      o.foreign = t("qForeign", { mx: fmtInt(Math.max.apply(null, lats)), mn: fmtInt(Math.min.apply(null, lats)) });
+    } else {
+      o.foreign = t("qForeignSame");
     }
-    else {
-      h += '<div class="qrow">' + t("qForeignSame") + "</div>";
-    }
-    // мастерство разметки — маленький плюс поверх колпака (видно и без оригинала);
-    // строка есть всегда, чтобы карточки шли параллельно
     if (q.craft > 0) {
-      h += '<div class="qrow">' + t("qCraft", { b: q.craft.toFixed(1), it: fmtInt(q.notes.italic), top: fmtInt(f.tech.topCount), n: fmtInt(q.notes.total) }) + "</div>";
+      o.craft = t("qCraft", { b: q.craft.toFixed(1), it: fmtInt(q.notes.italic), top: fmtInt(f.tech.topCount), n: fmtInt(q.notes.total) });
+    } else {
+      o.craft = t("qCraftNone");
     }
-    else {
-      h += '<div class="qrow">' + t("qCraftNone") + "</div>";
-    }
-    // 7. автоперевод — главный ответ на «почему дословный выше живого»
     if (q.mt) {
       let m = t("qMt", { v: esc(q.mt.verdict), s: q.mt.score, sp: fmtInt(q.mt.speaker), ij: fmtInt(q.mt.interj), vy: fmtInt(q.mt.vy), ty: fmtInt(q.mt.ty), mirror: q.mt.mirror ? t("qMtMirror") : "" });
       if (q.mt.speakerEx.length) m += t("qMtExSpk", { ex: esc(q.mt.speakerEx[0].t.slice(0, 70)) });
       else if (q.mt.phraseHits.length) m += t("qMtExHint", { hint: esc(q.mt.phraseHits[0].hint) });
-      h += '<div class="qrow">' + m + w("mt") + "</div>";
-    }
-    // уверенность — только без оригинала: точность не проверена
-    if (q.noOrig) {
-      h += '<div class="qrow">' + t("qConf", { v: q.lowConf ? t("qConfLow") : t("qConfBase") }) + "</div>";
-    }
+      o.mt = m + w("mt");
+    } else o.mt = null;
+    o.conf = q.noOrig ? t("qConf", { v: q.lowConf ? t("qConfLow") : t("qConfBase") }) : null;
+    return o;
+  });
+  const s5same = {};
+  ["score", "full", "sdh", "notes", "sync", "acc", "nat", "trash", "tone", "foreign", "craft", "mt", "conf"].forEach((k) => {
+    s5same[k] = allSame(s5.map((o) => o[k]));
+  });
+  h += '<div class="qgrid">';
+  rows.forEach((r, i) => {
+    const o = s5[i];
+    h += '<div class="qcard' + (i === 0 ? " win" : "") + '"><div class="qcard-top"><span class="score ' + scoreCls(r.final) + '">' + r.final.toFixed(1) + "</span><h4>" + esc(r.f.fileName) + "</h4></div>";
+    h += '<div class="qscore' + (s5same.score ? " same" : "") + '">' + o.score + "</div>";
+    h += '<div class="qrow' + (s5same.full ? " same" : "") + '">' + o.full + "</div>";
+    h += '<div class="qrow' + (s5same.sdh ? " same" : "") + '">' + o.sdh + "</div>";
+    if (o.notes != null) h += '<div class="qrow' + (s5same.notes ? " same" : "") + '">' + o.notes + "</div>";
+    h += '<div class="qrow' + (s5same.sync ? " same" : "") + '">' + o.sync + "</div>";
+    h += '<div class="qrow' + (s5same.acc ? " same" : "") + '">' + o.acc + "</div>";
+    h += '<div class="qrow' + (s5same.nat ? " same" : "") + '">' + o.nat + "</div>";
+    h += '<div class="qrow' + (s5same.trash ? " same" : "") + '">' + o.trash + "</div>";
+    if (o.tone != null) h += '<div class="qrow' + (s5same.tone ? " same" : "") + '">' + o.tone + "</div>";
+    h += '<div class="qrow' + (s5same.foreign ? " same" : "") + '">' + o.foreign + "</div>";
+    h += '<div class="qrow' + (s5same.craft ? " same" : "") + '">' + o.craft + "</div>";
+    if (o.mt != null) h += '<div class="qrow' + (s5same.mt ? " same" : "") + '">' + o.mt + "</div>";
+    if (o.conf != null) h += '<div class="qrow' + (s5same.conf ? " same" : "") + '">' + o.conf + "</div>";
     h += "</div>";
   });
   h += "</div>";
+  h += '<p class="tiny">' + esc(t("sameRowNote")) + "</p>";
   h += '<p class="tiny">' + esc(t("note5tail")) + "</p>";
   /* 6. порепличное сравнение последним: заголовок+полоса+панель закрепляются целиком и стоят, пока скроллится пустое место под ними */
   h += '<div class="tl-sticky"><h3 id="sec6">' + esc(t("sec6h")) + "</h3>";
