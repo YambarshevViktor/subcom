@@ -142,6 +142,7 @@ table.rep tr.win td { background: rgba(101, 201, 149, .08); }
 .tl-sel.pinned { border-width: 2px; background: color-mix(in srgb, var(--text) 12%, transparent); }
 .tl-pin { color: var(--text2); font-size: 11px; white-space: nowrap; }
 .tl-legend-dec { color: var(--success); font-weight: 700; }
+.tl-legend-red { color: var(--warn); font-weight: 700; }
 .tl-edge { position: absolute; top: 2px; font-size: 10px; color: var(--text2); }
 .tl-cross { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--text); opacity: .8; z-index: 4; pointer-events: none; }
 .tl-cross[hidden] { display: none; }

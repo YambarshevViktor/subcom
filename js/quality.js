@@ -799,6 +799,282 @@ function colorOf(f) {
   }
   return f.cues.length ? n / f.cues.length : 0;
 }
+// Отличия формулировок — только показ, на балл не влияют (раздел 5, ряд «Отличия»).
+// Мат против смягчения («блядь» vs чисто), варианты имён («Нура» vs «Нора»),
+// «вы» vs «ты» и восклицания в одном и том же отрезке. Машина не решает,
+// кто прав: она лишь подсвечивает, где переводы разошлись, чтобы не искать
+// по зелёным отрезкам в разделе 6.
+const PROFANITY_RE = new RegExp(WB_LEAD + "(бля|ху[йяеёию]|нахуй|похуй|пизд|еб|ёб|сук[аиуы]|суч[ььяеию]|мудак|мудил|заеб|уеб|долбо|шлюх|ублюд|говн|жоп|сран|трах|дроч|падл|дерьм|твар|сволоч|пидор|пидар|гандон|ссать|ссал|ссыт|ссут|ссанин|ссышь|ссы(?![лп])|сиськ|перд|залуп|нахер|похер|херн|хером|херу|задниц|стерв|скотин|подонок|подонк|вырод)", "i");
+function hasProfanity(t) {
+  return PROFANITY_RE.test(String(t || ""));
+}
+function splitNames(t) {
+  // Как namesOfText в numbersNamesOf: заглавная в начале строки/реплики
+  // («Пойдёмте», «Идёмте») или после . ! ? … — позиция, а не имя.
+  // Возвращаем обе кучи: mid — надёжные, init — только кандидаты
+  // (их берём, лишь если слово известно как имя по середине фраз).
+  const mid = [], init = [];
+  const SRC = "[А-ЯЁA-Z][а-яёa-z]{2,}(?:-[А-ЯЁA-Z][а-яёa-z]{2,})?";
+  for (const line of String(t || "").split("\n")) {
+    const re = new RegExp(SRC, "g");
+    let m;
+    while ((m = re.exec(line))) {
+      const w = m[0];
+      const before = line.slice(0, m.index);
+      if (/^[^A-Za-zА-Яа-яЁё]*$/.test(before) || /[.!?…]["»)'\s]*$/.test(before)) init.push(w);
+      else mid.push(w);
+    }
+  }
+  return { mid, init };
+}
+function lev(a, b) {
+  a = String(a); b = String(b);
+  if (a === b) return 0;
+  const n = a.length, m = b.length;
+  if (!n) return m;
+  if (!m) return n;
+  if (n > 24 || m > 24) return 99;
+  let prev = new Array(m + 1), cur = new Array(m + 1);
+  for (let j = 0; j <= m; j++) prev[j] = j;
+  for (let i = 1; i <= n; i++) {
+    cur[0] = i;
+    const ca = a.charCodeAt(i - 1);
+    for (let j = 1; j <= m; j++) {
+      const cost = ca === b.charCodeAt(j - 1) ? 0 : 1;
+      cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + cost);
+    }
+    const tmp = prev; prev = cur; cur = tmp;
+  }
+  return prev[m];
+}
+function normLow(s) {
+  return String(s || "").toLowerCase().replace(/ё/g, "е");
+}
+// Один и тот же корень, разные окончания («койку»/«койка», «мама»/«маму»,
+// «анна»/«анну») — одно слово в разных падежах, а не варианты написания.
+// Настоящие разночтения («нура»/«нора») меняют корень.
+function sameStem(a, b) {
+  const x = normLow(a), y = normLow(b);
+  const sx = x.slice(0, Math.max(1, x.length - 2));
+  const sy = y.slice(0, Math.max(1, y.length - 2));
+  if (sx === sy) return true;
+  return (sx.indexOf(sy) === 0 || sy.indexOf(sx) === 0) && Math.abs(sx.length - sy.length) <= 1;
+}
+function similarName(a, b) {
+  const x = normLow(a), y = normLow(b);
+  if (!x || !y || x === y) return false;
+  if (x.length < 3 || y.length < 3) return false;
+  if ((x.indexOf(y) === 0 || y.indexOf(x) === 0) && Math.abs(x.length - y.length) <= 2) return false;
+  const d = lev(x, y);
+  const mx = Math.max(x.length, y.length);
+  if (mx <= 4) return d === 1;
+  if (mx <= 7) return d <= 2;
+  return d <= 3;
+}
+function shortSnippet(t) {
+  return String(t || "").replace(/\s+/g, " ").trim().slice(0, 70);
+}
+// Контраст по отрезкам: где один файл сказал жёстче/иначе, а другой — мягче.
+// Считаем только на содержательных отрезках (повторы «Тяни! Тяни!» исключены
+// вызывающим кодом через contentGroups).
+function lexicalContrast(pool, groups) {
+  const R = {};
+  for (const f of pool) {
+    R[f.id] = { profN: 0, profEx: [], softN: 0, softEx: [], harshN: 0, harshEx: [], nameN: 0, nameEx: [], vyN: 0, vyEx: [], exclN: 0, exclEx: [] };
+  }
+  for (const f of pool) {
+    const r = R[f.id];
+    for (const c of f.cues) {
+      const t = String(c.text || "");
+      if (!t.trim()) continue;
+      if (hasProfanity(t)) { r.profN++; if (r.profEx.length < 2) r.profEx.push({ t: shortSnippet(t) }); }
+    }
+  }
+  const cg = (groups || []).filter((g) => g && g.items && g.items.length);
+  // Словарь имён: заглавные в середине фраз по всем репликам пула.
+  // Начальное «Нура, иди сюда!» засчитываем, только если «нур-» уже видел
+  // в середине фраз (склонение прощаем); начальные глаголы «Пойдёмте»/
+  // «Идёмте» в словарь не попадают и пар не образуют.
+  // Индекс по первой букве + мемоизация: иначе на большом фильме
+  // (тысячи отрезков × сотни имён) сравнение заметно тормозит «Сравнить».
+  const vocabByCh = new Map();
+  {
+    const seen = new Set();
+    for (const f of pool) {
+      for (const c of f.cues) {
+        for (const w of splitNames(String(c.text || "")).mid) {
+          const low = normLow(w);
+          if (seen.has(low)) continue;
+          seen.add(low);
+          const k = low[0] || "";
+          if (!vocabByCh.has(k)) vocabByCh.set(k, []);
+          vocabByCh.get(k).push(low);
+        }
+      }
+    }
+  }
+  const vocabMemo = new Map();
+  const vocabHas = (low) => {
+    const hit = vocabMemo.get(low);
+    if (hit !== undefined) return hit;
+    let ok = false;
+    const cand = vocabByCh.get(low[0] || "") || [];
+    for (const v of cand) {
+      if (v === low) { ok = true; break; }
+      if ((v.indexOf(low) === 0 || low.indexOf(v) === 0) && Math.abs(v.length - low.length) <= 2) { ok = true; break; }
+      if (Math.abs(v.length - low.length) <= 3 && similarName(v, low)) { ok = true; break; }
+    }
+    vocabMemo.set(low, ok);
+    if (vocabMemo.size > 5000) vocabMemo.clear();
+    return ok;
+  };
+  // Строчные формы по всему пулу: «койку» в середине фраз пишется маленькой,
+  // а имя («нура») — никогда. Кандидат, чья строчная форма реально
+  // встречается маленькой, — нарицательное слово, а не имя.
+  const lowsLower = new Set();
+  for (const f of pool) {
+    for (const c of f.cues) {
+      const re = /[А-Яа-яЁёA-Za-z]+/g;
+      let m;
+      const s = String(c.text || "");
+      while ((m = re.exec(s))) {
+        const w = m[0];
+        if (w.length >= 3 && /^[а-яёa-z]/.test(w)) lowsLower.add(normLow(w));
+      }
+    }
+  }
+  // Сводка «Где разошлись» (абзац под карточками раздела 5): до 400 точек,
+  // отчёт покажет первые 12 — сначала мат, потом имена, потом «вы/ты».
+  const spots = [];
+  const mkQuotes = (present, info) => present.map((f) => ({ fid: f.id, text: shortSnippet(info[f.id].txt) }));
+  for (const g of cg) {
+    const info = {};
+    for (const f of pool) {
+      const txt = g.items.filter((it) => it.f === f.id).map((it) => it.c.text).join("\n");
+      const hasText = normW(txt) !== "";
+      info[f.id] = { txt, hasText, prof: hasText && hasProfanity(txt) };
+    }
+    const present = pool.filter((f) => info[f.id].hasText);
+    if (present.length < 2) continue;
+    // мат врозь: у одних мат, у других в том же месте чисто
+    const profFiles = present.filter((f) => info[f.id].prof);
+    const cleanFiles = present.filter((f) => !info[f.id].prof);
+    if (profFiles.length && cleanFiles.length) {
+      if (spots.length < 400) {
+        // красным — отличающийся: при равенстве сторон (1-на-1) горят оба
+        const out = profFiles.length === cleanFiles.length ? present : (profFiles.length < cleanFiles.length ? profFiles : cleanFiles);
+        spots.push({ gid: g.id, t: g.startMs || 0, kind: "prof", fids: out.map((f) => f.id), quotes: mkQuotes(present, info) });
+      }
+      for (const f of profFiles) {
+        const r = R[f.id];
+        r.harshN++;
+        if (r.harshEx.length < 2) {
+          const o = cleanFiles[0];
+          r.harshEx.push({ mine: shortSnippet(info[f.id].txt), other: shortSnippet(info[o.id].txt) });
+        }
+      }
+      for (const f of cleanFiles) {
+        const r = R[f.id];
+        r.softN++;
+        if (r.softEx.length < 2) {
+          const o = profFiles[0];
+          r.softEx.push({ mine: shortSnippet(info[f.id].txt), other: shortSnippet(info[o.id].txt) });
+        }
+      }
+    }
+    // имена врозь: похожие, но разные слова с заглавной в одном отрезке
+    const toks = {};
+    for (const f of present) {
+      const s = splitNames(info[f.id].txt);
+      const extra = s.init.filter((w) => vocabHas(normLow(w)));
+      toks[f.id] = s.mid.concat(extra).filter((w) => !lowsLower.has(normLow(w)));
+    }
+    const withToks = present.filter((f) => toks[f.id].length);
+    if (withToks.length >= 2) {
+      const pairs = [];
+      for (let i = 0; i < withToks.length; i++) for (let j = i + 1; j < withToks.length; j++) {
+        const fa = withToks[i], fb = withToks[j];
+        let found = null;
+        for (const a of toks[fa.id]) {
+          for (const b of toks[fb.id]) {
+            if (similarName(a, b) && !sameStem(a, b)) { found = { a, b }; break; }
+          }
+          if (found) break;
+        }
+        if (found) pairs.push({ fa, fb, found });
+      }
+      if (pairs.length) {
+        const touched = new Set();
+        for (const p of pairs) { touched.add(p.fa.id); touched.add(p.fb.id); }
+        if (spots.length < 400) spots.push({ gid: g.id, t: g.startMs || 0, kind: "name", fids: [...touched], quotes: mkQuotes(present, info) });
+        for (const fid of touched) R[fid].nameN++;
+        for (const fid of touched) {
+          const r = R[fid];
+          if (r.nameEx.length >= 2) continue;
+          const p = pairs.find((pp) => pp.fa.id === fid || pp.fb.id === fid);
+          if (!p) continue;
+          const mine = p.fa.id === fid ? p.found.a : p.found.b;
+          const other = p.fa.id === fid ? p.found.b : p.found.a;
+          r.nameEx.push({ mine, other });
+        }
+      }
+    }
+    // «вы» vs «ты» в одном отрезке
+    const vyOnly = [], tyOnly = [];
+    for (const f of present) {
+      const t = info[f.id].txt;
+      let vy = 0, ty = 0;
+      try { const m = t.match(MT_VY_RE); if (m) vy = m.length; } catch (e) {}
+      try { const m = t.match(MT_TY_RE); if (m) ty = m.length; } catch (e) {}
+      if (vy && !ty) vyOnly.push(f);
+      else if (ty && !vy) tyOnly.push(f);
+    }
+    if (vyOnly.length && tyOnly.length) {
+      if (spots.length < 400) {
+        const out = vyOnly.length === tyOnly.length ? present : (vyOnly.length < tyOnly.length ? vyOnly : tyOnly);
+        spots.push({ gid: g.id, t: g.startMs || 0, kind: "vy", fids: out.map((f) => f.id), quotes: mkQuotes(present, info) });
+      }
+      for (const f of vyOnly) {
+        const r = R[f.id];
+        r.vyN++;
+        if (r.vyEx.length < 2) {
+          const o = tyOnly[0];
+          r.vyEx.push({ mine: shortSnippet(info[f.id].txt), other: shortSnippet(info[o.id].txt) });
+        }
+      }
+      for (const f of tyOnly) {
+        const r = R[f.id];
+        r.vyN++;
+        if (r.vyEx.length < 2) {
+          const o = vyOnly[0];
+          r.vyEx.push({ mine: shortSnippet(info[f.id].txt), other: shortSnippet(info[o.id].txt) });
+        }
+      }
+    }
+    // восклицание врозь: одни кричат (!), другие в том же месте спокойны
+    const excl = present.filter((f) => /!/.test(info[f.id].txt));
+    const calm = present.filter((f) => !/!/.test(info[f.id].txt));
+    if (excl.length && calm.length) {
+      for (const f of excl) {
+        const r = R[f.id];
+        r.exclN++;
+        if (r.exclEx.length < 2) {
+          const o = calm[0];
+          r.exclEx.push({ mine: shortSnippet(info[f.id].txt), other: shortSnippet(info[o.id].txt) });
+        }
+      }
+      for (const f of calm) {
+        const r = R[f.id];
+        r.exclN++;
+        if (r.exclEx.length < 2) {
+          const o = excl[0];
+          r.exclEx.push({ mine: shortSnippet(info[f.id].txt), other: shortSnippet(info[o.id].txt) });
+        }
+      }
+    }
+  }
+  return { perFile: R, spots };
+}
 // ярлык стиля для карточки раздела 1: только показ, формулу не меняет.
 // Калибровка по живым файлам «Одиссеи» (по ~1900 реплик):
 // 801-дуб: 4.40 сл/реп, CPS 11.3; 870-нейтр: 4.55 сл/реп, CPS 14.1;
@@ -1024,6 +1300,9 @@ function qualityOf(pool, groups, original, shifts, covW) {
   const medJ = MED(pairJ.map((p) => p.j).sort((x, y) => x - y)) || 0;
   const dupPairs = pairJ.filter((p) => p.j >= 0.5 && p.j > 1.5 * medJ).map((p) => [p.a, p.b]);
   const nn = numbersNamesOf(pool, contentGroups.length ? contentGroups : groups, original, shifts, dupPairs);
+  // Отличия формулировок — только показ (ряд «Отличия» в разделе 5, на балл не влияют).
+  let lexDiff = {}, lexSpots = [];
+  try { const lex = lexicalContrast(pool, contentGroups.length ? contentGroups : groups); lexDiff = lex.perFile || {}; lexSpots = lex.spots || []; } catch (e) { lexDiff = {}; lexSpots = []; }
   // уверенность без оригинала: насколько сильно переводы расходятся между собой.
   // Среднее попарное расхождение (Жаккар по словам) по отрезкам: кто прав,
   // машина без оригинала решить не может — при сильном расхождении потолок 9.
@@ -1126,7 +1405,9 @@ function qualityOf(pool, groups, original, shifts, covW) {
     q = Math.max(0, Math.min(10, Math.round(q * 10) / 10));
     issues.forEach((is) => { is.k = keyOfIssue(is.t); });
     Q[f.id] = { q, issues, sdh, sync: sy, syncNote, garbage: g, formal: fm, acc, mt, fullNote, rw, cov, nn: rnn,
-      notes: notesOf(f), tone: toneOf(f, fm), dup, noOrig: !original, lowConf: false, toneDiff: false, foreignDiv: false, craft: 0 };
+      notes: notesOf(f), tone: toneOf(f, fm), dup, noOrig: !original, lowConf: false, toneDiff: false, foreignDiv: false, craft: 0,
+      diff: (lexDiff && lexDiff[f.id]) || { profN: 0, profEx: [], softN: 0, softEx: [], harshN: 0, harshEx: [], nameN: 0, nameEx: [], vyN: 0, vyEx: [], exclN: 0, exclEx: [] },
+      diffSpots: lexSpots };
   }
   // второй проход по пулу: расхождение тона и чужих вкраплений видно только в сравнении.
   // Тон и чужой слой — только показ, на балл не влияют.

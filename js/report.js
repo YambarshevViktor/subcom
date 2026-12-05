@@ -217,8 +217,10 @@ function timelineHtml(groups, rows, shifts) {
   return h;
 }
 /* Отрисовка полосы на canvas: один проход, без тысяч DOM-узлов.
-   Зелёным — только строка победителя и только решающие отрезки. */
-function paintTimeline(rowsEl, groups, rows, divMap, decMap, shifts) {
+   Зелёным — только строка победителя и только решающие отрезки.
+   Красным — отрезки, где формулировки разошлись (ряд «Отличия» в разделе 5),
+   на всех строках: их видно сразу, детали — кликом в панель ниже. */
+function paintTimeline(rowsEl, groups, rows, divMap, decMap, shifts, redMap) {
   const canvas = rowsEl ? rowsEl.querySelector(".tl-canvas") : null;
   if (!canvas || !groups.length || !rows.length) return;
   const ROW_H = 46;
@@ -235,11 +237,12 @@ function paintTimeline(rowsEl, groups, rows, divMap, decMap, shifts) {
   const ctx = canvas.getContext("2d");
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, W, H);
-  let base = "#888", green = "#65c995", grid = "#333";
+  let base = "#888", green = "#65c995", redC = "#e0b26a", grid = "#333";
   try {
     const cs = getComputedStyle(document.documentElement);
     base = (cs.getPropertyValue("--text2") || base).trim() || base;
     green = (cs.getPropertyValue("--success") || green).trim() || green;
+    redC = (cs.getPropertyValue("--warn") || redC).trim() || redC;
     grid = (cs.getPropertyValue("--border") || grid).trim() || grid;
   } catch (e) {}
   for (let li = 0; li < lanes.length; li++) {
@@ -257,10 +260,12 @@ function paintTimeline(rowsEl, groups, rows, divMap, decMap, shifts) {
         op = 0.15 + 0.85 * (dv === undefined ? 0.5 : dv);
       }
       const dec = isWin && g && decMap.has(g.id);
+      const rs = g && redMap ? redMap.get(g.id) : null;
+      const red = rs ? rs.has(f.id) : false;
       const x = ((s - t0) / span) * W;
       const w = Math.max(((Math.max(e - s, 1)) / span) * W, 2);
-      ctx.globalAlpha = dec ? 0.92 : op;
-      ctx.fillStyle = dec ? green : base;
+      ctx.globalAlpha = red ? 0.88 : dec ? 0.92 : op;
+      ctx.fillStyle = red ? redC : dec ? green : base;
       ctx.fillRect(x, li * ROW_H, w, ROW_H);
     }
   }
@@ -593,11 +598,28 @@ function renderArticle(groups, rows, ver, shifts) {
       else if (q.mt.phraseHits.length) m += t("qMtExHint", { hint: esc(q.mt.phraseHits[0].hint) });
       o.mt = m + w("mt");
     } else o.mt = null;
+    // Отличия формулировок — только показ: мат/мягче/жёстче, имена, «вы/ты», восклицания.
+    {
+      const d = q.diff;
+      const empty = !d || (!d.profN && !d.softN && !d.harshN && !d.nameN && !d.vyN && !d.exclN);
+      if (empty) {
+        o.diff = t("qDiff", { v: esc(t("qDiffNone")) });
+      } else {
+        const parts = [];
+        if (d.softN > 0 && d.softEx.length) parts.push(t("qDiffSoft", { n: fmtInt(d.softN), mine: esc(d.softEx[0].mine.slice(0, 60)) }));
+        if (d.harshN > 0 && d.harshEx.length) parts.push(t("qDiffHarsh", { n: fmtInt(d.harshN), mine: esc(d.harshEx[0].mine.slice(0, 60)) }));
+        if (!d.softN && !d.harshN && d.profN > 0) parts.push(t("qDiffProf", { n: fmtInt(d.profN), ex: esc((d.profEx[0] ? d.profEx[0].t : "").slice(0, 60)) }));
+        if (d.nameN > 0 && d.nameEx.length) parts.push(t("qDiffNames", { n: fmtInt(d.nameN), mine: esc(d.nameEx[0].mine.slice(0, 40)) }));
+        if (d.vyN > 0 && d.vyEx.length) parts.push(t("qDiffVy", { n: fmtInt(d.vyN), mine: esc(d.vyEx[0].mine.slice(0, 60)) }));
+        if (d.exclN > 0) parts.push(t("qDiffExcl", { n: fmtInt(d.exclN) }));
+        o.diff = t("qDiff", { v: parts.join("; ") });
+      }
+    }
     o.conf = q.noOrig ? t("qConf", { v: q.lowConf ? t("qConfLow") : t("qConfBase") }) : null;
     return o;
   });
   const s5same = {};
-  ["score", "full", "sdh", "notes", "sync", "acc", "nat", "trash", "tone", "foreign", "craft", "mt", "conf"].forEach((k) => {
+  ["score", "full", "sdh", "notes", "sync", "acc", "nat", "trash", "tone", "foreign", "craft", "mt", "diff", "conf"].forEach((k) => {
     s5same[k] = allSame(s5.map((o) => o[k]));
   });
   h += '<div class="qgrid">';
@@ -616,6 +638,7 @@ function renderArticle(groups, rows, ver, shifts) {
     h += '<div class="qrow' + (s5same.foreign ? " same" : "") + '">' + o.foreign + "</div>";
     h += '<div class="qrow' + (s5same.craft ? " same" : "") + '">' + o.craft + "</div>";
     if (o.mt != null) h += '<div class="qrow' + (s5same.mt ? " same" : "") + '">' + o.mt + "</div>";
+    if (o.diff != null) h += '<div class="qrow' + (s5same.diff ? " same" : "") + '">' + o.diff + "</div>";
     if (o.conf != null) h += '<div class="qrow' + (s5same.conf ? " same" : "") + '">' + o.conf + "</div>";
     h += "</div>";
   });
@@ -628,6 +651,25 @@ function renderArticle(groups, rows, ver, shifts) {
   const divMap = new Map();
   for (const g of groups) divMap.set(g.id, divergenceOf(g, rows));
   const decMap = decisiveOf(groups, rows);
+  // Красным на полосе — отличающиеся переводы из ряда «Отличия»
+  // (мат/смягчение, имена, «вы/ты»). При равенстве сторон (1-на-1) горят
+  // оба; при большинстве — только те, кто стоит особняком.
+  // Сначала мат, потом имена, потом «вы/ты»; не больше 100 — иначе красным
+  // станет всё и искать будет нечего.
+  const redMap = new Map();
+  try {
+    const sp = (rows[0] && rows[0].q && rows[0].q.diffSpots) || [];
+    const winId = rows[0] ? rows[0].f.id : null;
+    const rank = { prof: 0, name: 1, vy: 2 };
+    const top = sp.slice().sort((a, b) => ((rank[a.kind] ?? 9) - (rank[b.kind] ?? 9)) || ((a.t || 0) - (b.t || 0))).slice(0, 100);
+    for (const s of top) {
+      let fids = s.fids || [];
+      const all = (s.quotes || []).map((q) => q.fid);
+      // спор всех со всеми (у двух файлов — всегда): смотрим глазами верхней дорожки
+      if (winId && fids.length >= 2 && fids.length >= all.length && all.indexOf(winId) >= 0) fids = [winId];
+      redMap.set(s.gid, new Set(fids));
+    }
+  } catch (e) {}
   h += timelineHtml(groups, rows, shifts);
   {
     const list = shiftListHtml(rows, shifts);
@@ -657,7 +699,7 @@ function renderArticle(groups, rows, ver, shifts) {
   const t0 = +rowsEl.dataset.t0, span = +rowsEl.dataset.span;
   const detailCache = new Map();
   let lastGid = -1, pinnedId = null, rafId = 0, lastX = 0;
-  const paint = () => { paintTimeline(rowsEl, groups, rows, divMap, decMap, shifts); updateTlFade(); };
+  const paint = () => { paintTimeline(rowsEl, groups, rows, divMap, decMap, shifts, redMap); updateTlFade(); };
   paint();
   S._tlRepaint = paint;
   let rsRaf = 0;
