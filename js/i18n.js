@@ -207,7 +207,7 @@ ru: {
   qDiffDigestMore: "и ещё {n} мест — листайте раздел 6.",
   qSpotProf: "мат",
   qSpotName: "имена",
-  qSpotVy: "«вы/ты»",
+  qSpotVy: "вы/ты",
   senseClean: " · чисто",
   qscoreLine: "смысл {q} · техника {s}",
   note5tail: "Ограничение честно: это эвристики. «Ты врач, что ли?» → «Я тебя не узнаю» такой проверкой не ловится — такое видно только глазами в разделе 6. Но спикеры «мужчина:», все на «вы», кальки «это имеет смысл / о мой бог», зеркало оригинала 1-в-1, потерянные числа и имена — ловятся. «Все на вы» — подсказка, а не приговор: в официальном диалоге «вы» нормально, у мужа с женой — нет, сверьте в разделе 6. Без оригинала и при сильных расхождениях переводов потолок смысла — 9: машина не знает, кто прав.",
@@ -216,7 +216,13 @@ ru: {
   tlHint: "Нажмите на полосу или двигайте курсор — здесь появится сравнение этого момента во всех переводах.",
   sameRowNote: "Одинаковые строки во всех карточках приглушены серым — смотрите на различия.",
   pinnedNote: "📌 закреплено (повторный клик или Esc — открепить)",
-  tlShiftNote: "Сравнение уже выровнено по сдвигу релиза: {list}. На полосе блоки стоят в общем времени, а № и тайминги в подписях — оригинальные из файлов (для сверки в Subtitle Edit)."
+  tlShiftNote: "Сравнение уже выровнено по сдвигу релиза: {list}. На полосе блоки стоят в общем времени, а № и тайминги в подписях — оригинальные из файлов (для сверки в Subtitle Edit).",
+  tlDecBadge: "🟢 {why}",
+  tlRedBadge: "🟠 {kinds}",
+  tlViewRows: "☰ Строки",
+  tlViewRowsT: "Показать переводы друг под другом",
+  tlViewCols: "▦ Колонки",
+  tlViewColsT: "Показать переводы рядом, колонками"
 },
 en: {
   docTitle: "Subtitle comparison — which ones to choose",
@@ -423,7 +429,7 @@ en: {
   qDiffDigestMore: "plus {n} more spots — see section 6.",
   qSpotProf: "profanity",
   qSpotName: "names",
-  qSpotVy: "“вы/ты”",
+  qSpotVy: "вы/ты",
   senseClean: " · clean",
   qscoreLine: "meaning {q} · technique {s}",
   note5tail: "An honest limitation: these are heuristics. “Are you a doctor or what?” → “I don’t recognise you” cannot be caught this way — that is only visible by eye in section 6. But “man:” speaker labels, everyone addressed formally, calques like “this makes sense / oh my god”, a 1-to-1 mirror of the original, lost numbers and names — those are caught. “Everyone is formal” is a hint, not a verdict: in an official dialogue it is normal, between spouses it is not — check section 6. Without the original and with strongly diverging translations, meaning is capped at 9: the machine cannot know who is right.",
@@ -432,7 +438,13 @@ en: {
   tlHint: "Click the band or move the cursor — the comparison of that moment across all translations will appear here.",
   sameRowNote: "Identical rows across all cards are dimmed grey — focus on the differences.",
   pinnedNote: "📌 pinned (click again or Esc to unpin)",
-  tlShiftNote: "Comparison is already aligned by release shift: {list}. Blocks on the band sit in shared time, while numbers and timings in the captions are the original file timings (for cross-checking in Subtitle Edit)."
+  tlShiftNote: "Comparison is already aligned by release shift: {list}. Blocks on the band sit in shared time, while numbers and timings in the captions are the original file timings (for cross-checking in Subtitle Edit).",
+  tlDecBadge: "🟢 {why}",
+  tlRedBadge: "🟠 {kinds}",
+  tlViewRows: "☰ Rows",
+  tlViewRowsT: "Show translations stacked",
+  tlViewCols: "▦ Columns",
+  tlViewColsT: "Show translations side by side"
 }
 };
 function t(key, vars) {

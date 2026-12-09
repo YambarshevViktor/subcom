@@ -143,6 +143,12 @@ table.rep tr.win td { background: rgba(101, 201, 149, .08); }
 .tl-pin { color: var(--text2); font-size: 11px; white-space: nowrap; }
 .tl-legend-dec { color: var(--success); font-weight: 700; }
 .tl-legend-red { color: var(--warn); font-weight: 700; }
+/* причина подсветки отрезка + слова-триггеры внутри реплик (раздел 6) */
+.tl-why { font-size: 12px; border-radius: 8px; padding: 6px 10px; margin-top: 8px; line-height: 1.5; }
+.tl-why-dec { border: 1px solid var(--success); background: color-mix(in srgb, var(--success) 10%, transparent); }
+.tl-why-red { border: 1px solid var(--warn); background: color-mix(in srgb, var(--warn) 12%, transparent); }
+mark.hl-dec { background: color-mix(in srgb, var(--success) 38%, transparent); color: inherit; border-bottom: 2px solid var(--success); border-radius: 3px; padding: 0 2px; }
+mark.hl-red { background: color-mix(in srgb, var(--warn) 45%, transparent); color: inherit; border-bottom: 2px solid var(--warn); border-radius: 3px; padding: 0 2px; }
 .tl-edge { position: absolute; top: 2px; font-size: 10px; color: var(--text2); }
 .tl-cross { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--text); opacity: .8; z-index: 4; pointer-events: none; }
 .tl-cross[hidden] { display: none; }
@@ -154,8 +160,20 @@ table.rep tr.win td { background: rgba(101, 201, 149, .08); }
    ставит JS: он есть только пока внизу скрыт текст (проверка scrollHeight/Top). */
 #tl-detail::after { content: ""; position: sticky; bottom: -12px; display: block; height: 48px; margin: -48px -14px -12px; background: linear-gradient(to bottom, transparent, var(--panel) 78%); pointer-events: none; opacity: 0; transition: opacity .25s ease; }
 #tl-detail.tl-more::after { opacity: 1; }
-.tl-seghead { font-size: 12px; color: var(--text2); margin-bottom: 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tl-seghead { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text2); margin-bottom: 6px; }
+.tl-segtitle { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.tl-viewbtn { margin-left: auto; flex: none; font-size: 11px; color: var(--text2); background: var(--panel); border: 1px solid var(--border); border-radius: 6px; padding: 2px 8px; cursor: pointer; white-space: nowrap; }
+.tl-viewbtn:hover { color: var(--text); border-color: var(--text2); }
 .tl-segrow { margin-top: 10px; }
+/* две дорожки в панели — рядом, двумя колонками (удобно сравнивать):
+   заголовки, тексты и «№ · время» под ними идут строка к строке, как ряды
+   в карточках, только без линий; на узком экране снова друг под другом */
+.tl-cols2 { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 14px; align-items: start; margin-top: 10px; }
+.tl-cols2 > * { min-width: 0; }
+.tl-cell.tl-head { overflow-wrap: break-word; }
+.tl-cell.tl-text { font-size: 13px; overflow-wrap: break-word; }
+.tl-cell.tl-meta { white-space: nowrap; margin-bottom: 8px; }
+@media (max-width: 640px) { .tl-cols2 { grid-template-columns: 1fr; } }
 /* реплика в панели: текст слева, № и время справа в одну строку как в Subtitle Edit;
    на узком экране мета переносится под текст */
 .tl-cue { display: flex; gap: 12px; align-items: baseline; justify-content: space-between; margin-top: 6px; flex-wrap: wrap; }

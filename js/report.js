@@ -1,5 +1,7 @@
 /* SubCompare · report: timeline rendering + runCompare + article */
 "use strict";
+// Вид панели отрезка при двух дорожках: false — колонки рядом, true — строки друг под другом.
+let TL_ROWS2 = false;
 /* ---------- таймлайн раздела 5 ---------- */
 function fmtClock(ms) {
   const s = Math.round(ms / 1000), h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60);
@@ -274,36 +276,324 @@ function paintTimeline(rowsEl, groups, rows, divMap, decMap, shifts, redMap) {
   for (let li = 1; li < lanes.length; li++) ctx.fillRect(0, li * ROW_H - 0.5, W, 1);
   ctx.globalAlpha = 1;
 }
-function tlDetailHtml(g, rows, shifts) {
+/* --- подсветка слов-триггеров в панели отрезка (раздел 6) ---
+   Зелёным (hl-dec) — признаки, за которые отрезок стал решающим: грязь,
+   которой у верхней строки нет (латиница, капс, битые кавычки, теги,
+   канцелярит, спикеры, кальки, SDH-скобки, повторы). Структурное
+   (CPS/длина) словами не подсвечиваем — причина видна в бейдже выше.
+   Оранжевым (hl-red) — разошедшиеся формулировки: мат, имя, «вы»/«ты». */
+function _escRe(s) { return String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
+function _freshGlobal(re) {
+  const fl = (re.flags || '').indexOf('g') >= 0 ? re.flags : ((re.flags || '') + 'g');
+  return new RegExp(re.source, fl);
+}
+// диапазоны ядра при WB-границах вида (^|[^...])(ядро): ведущий символ не красим
+function _wbRanges(t, re) {
+  const out = [];
+  let m;
+  const g = _freshGlobal(re);
+  g.lastIndex = 0;
+  while ((m = g.exec(t))) {
+    if (!m[0]) { g.lastIndex++; continue; }
+    let start = m.index, core = m[0];
+    if (m.length >= 3 && m[1] !== undefined && m[2] !== undefined) {
+      start += (m[1] || '').length;
+      core = m[2];
+    }
+    const end = start + core.length;
+    if (end > start) out.push({ s: start, e: end });
+    if (m[0].length === 0) g.lastIndex++;
+  }
+  return out;
+}
+function _plainRanges(t, re) {
+  const out = [];
+  let m;
+  const g = _freshGlobal(re);
+  g.lastIndex = 0;
+  while ((m = g.exec(t))) {
+    if (!m[0]) { g.lastIndex++; continue; }
+    out.push({ s: m.index, e: m.index + m[0].length });
+    if (m[0].length === 0) g.lastIndex++;
+  }
+  return out;
+}
+function _sdhRanges(t) {
+  try {
+    if (typeof isNoteCue === 'function' && isNoteCue(t)) return [];
+    const s = String(t || '');
+    const out = [];
+    const re = /\[[^\]]*?\]|\([^()]*?\)/g;
+    let m;
+    while ((m = re.exec(s))) {
+      const frag = m[0];
+      if (!frag) continue;
+      if (frag[0] === '[') out.push({ s: m.index, e: m.index + frag.length });
+      else if (typeof SDH_SOUND !== 'undefined' && SDH_SOUND.test(frag)) out.push({ s: m.index, e: m.index + frag.length });
+    }
+    return out;
+  } catch (e) { return []; }
+}
+function _repRanges(t) {
+  try {
+    if (typeof normW !== 'function' || typeof isRepeatCue !== 'function' || !isRepeatCue(t)) return [];
+    const words = normW(t).split(' ').filter((w) => w && w.length >= 2);
+    if (words.length < 3) return [];
+    const cnt = {};
+    for (const w of words) cnt[w] = (cnt[w] || 0) + 1;
+    let top = '', n = 0;
+    for (const k in cnt) if (cnt[k] > n) { n = cnt[k]; top = k; }
+    if (n < 3 || n / words.length < 0.5 || !top) return [];
+    return _plainRanges(String(t || ''), new RegExp(_escRe(top), 'gi'));
+  } catch (e) { return []; }
+}
+function _tokenRanges(t, token) {
+  try {
+    const tok = String(token || '');
+    if (!tok) return [];
+    const re = new RegExp('(^|[^A-Za-zА-Яа-яЁё-])(' + _escRe(tok) + ')(?![A-Za-zА-Яа-яЁё])', 'g');
+    return _wbRanges(String(t || ''), re);
+  } catch (e) { return []; }
+}
+// диапазоны одного флага грязи (класс hl-dec); cps/long — структурные, слов нет
+function _flagRanges(t, k) {
+  try {
+    const s = String(t || '');
+    if (!s) return [];
+    switch (k) {
+      case 'sdh': return _sdhRanges(s);
+      case 'latin':
+        if (typeof isNoteCue === 'function' && isNoteCue(s)) return [];
+        return _plainRanges(s, /[A-Za-z]{4,}/g);
+      case 'caps': return _plainRanges(s, /[А-ЯЁA-Z]{2,}/g);
+      case 'unclosed': return _plainRanges(s, /[«»"“”‘’()]/g);
+      case 'tags': return _plainRanges(s, /<[^>]+>|\\N|\{[^}]*\\/g);
+      case 'formal': {
+        let out = [];
+        if (typeof FORMAL_RES !== 'undefined') for (const m of FORMAL_RES) out = out.concat(_plainRanges(s, m.re));
+        return out;
+      }
+      case 'speaker':
+        if (typeof MT_SPEAKER_RE === 'undefined') return [];
+        { const m = s.match(MT_SPEAKER_RE); return m ? [{ s: m.index, e: m.index + m[0].length }] : []; }
+      case 'phrase': {
+        let out = [];
+        if (typeof MT_PHRASES !== 'undefined') for (const p of MT_PHRASES) out = out.concat(_plainRanges(s, p.re));
+        return out;
+      }
+      case 'interj': {
+        const m = s.match(/^\s*\S[\s\S]*?\S\s*$|^\s*\S\s*$/);
+        return m && m[0] ? [{ s: s.indexOf(m[0].trim()), e: s.indexOf(m[0].trim()) + m[0].trim().length }] : [];
+      }
+      case 'rep': return _repRanges(s);
+      default: return [];
+    }
+  } catch (e) { return []; }
+}
+function _hlRangesForCue(raw, fid, isWin, wScore, wF, redsHere, nameTokens) {
+  const ranges = [];
+  try {
+    if (!isWin && typeof cueIssueScore === 'function' && typeof cueFlags === 'function') {
+      // зелёная причина: конкурент грязнее верхней строки — красим его грязь
+      const probe = { text: raw };
+      let cScore = 0;
+      try { cScore = cueIssueScore(probe); } catch (e) { cScore = 0; }
+      if (cScore > wScore) {
+        let fl = null;
+        try { fl = cueFlags(probe); } catch (e) { fl = null; }
+        if (fl) for (const k in fl) {
+          if (fl[k] && !wF[k] && k !== 'cps' && k !== 'long') {
+            for (const r of _flagRanges(raw, k)) ranges.push({ s: r.s, e: r.e, cls: 'hl-dec' });
+          }
+        }
+      }
+    }
+  } catch (e) {}
+  try {
+    if (redsHere && redsHere.length) {
+      for (const r of redsHere) {
+        if (r.kind === 'prof' && typeof PROFANITY_RE !== 'undefined') {
+          for (const m of _wbRanges(String(raw || ''), PROFANITY_RE)) ranges.push({ s: m.s, e: m.e, cls: 'hl-red' });
+        } else if (r.kind === 'vy' && typeof MT_VY_RE !== 'undefined' && typeof MT_TY_RE !== 'undefined') {
+          for (const m of _wbRanges(String(raw || ''), MT_VY_RE)) ranges.push({ s: m.s, e: m.e, cls: 'hl-red' });
+          for (const m of _wbRanges(String(raw || ''), MT_TY_RE)) ranges.push({ s: m.s, e: m.e, cls: 'hl-red' });
+        } else if (r.kind === 'name' && nameTokens && nameTokens.length) {
+          for (const tok of nameTokens) for (const m of _tokenRanges(raw, tok)) ranges.push({ s: m.s, e: m.e, cls: 'hl-red' });
+        }
+      }
+    }
+  } catch (e) {}
+  return ranges;
+}
+function _renderHl(raw, ranges) {
+  const s = String(raw == null ? '' : raw);
+  if (!ranges || !ranges.length) return esc(s).replace(/\n/g, '<br>');
+  const rs = [];
+  for (const r of ranges) {
+    if (!r || !(r.e > r.s)) continue;
+    rs.push({ s: Math.max(0, r.s), e: Math.min(s.length, r.e), cls: r.cls === 'hl-red' ? 'hl-red' : 'hl-dec' });
+  }
+  if (!rs.length) return esc(s).replace(/\n/g, '<br>');
+  // красное важнее зелёного при наложении
+  rs.sort((a, b) => (a.s - b.s) || (b.e - a.e) || (a.cls === b.cls ? 0 : (a.cls === 'hl-red' ? -1 : 1)));
+  const filt = [];
+  let last = 0;
+  for (const r of rs) {
+    if (r.e <= last) continue;
+    filt.push({ s: Math.max(r.s, last), e: r.e, cls: r.cls });
+    last = r.e;
+  }
+  let out = '', pos = 0;
+  for (const r of filt) {
+    out += esc(s.slice(pos, r.s));
+    out += '<mark class="' + r.cls + '">' + esc(s.slice(r.s, r.e)) + '</mark>';
+    pos = r.e;
+  }
+  out += esc(s.slice(pos));
+  return out.replace(/\n/g, '<br>');
+}
+// имена-варианты в этом отрезке: какие токены красить у каждого файла
+function _nameHlMap(g, rows) {
+  const hl = new Map();
+  try {
+    if (typeof splitNames !== 'function' || typeof similarName !== 'function' || typeof sameStem !== 'function') return hl;
+    const present = rows.map((r) => r.f).filter((f) => g.items.some((it) => it.f === f.id && String(it.c.text || '').trim()));
+    const toks = {};
+    for (const f of present) {
+      const txt = g.items.filter((it) => it.f === f.id).map((it) => it.c.text).join('\n');
+      const sp = splitNames(txt);
+      toks[f.id] = (sp.mid || []).concat(sp.init || []);
+    }
+    for (let i = 0; i < present.length; i++) for (let j = i + 1; j < present.length; j++) {
+      const fa = present[i], fb = present[j];
+      for (const a of (toks[fa.id] || [])) for (const b of (toks[fb.id] || [])) {
+        let hit = false;
+        try { hit = similarName(a, b) && !sameStem(a, b); } catch (e) { hit = false; }
+        if (hit) {
+          if (!hl.has(fa.id)) hl.set(fa.id, []);
+          if (hl.get(fa.id).indexOf(a) < 0) hl.get(fa.id).push(a);
+          if (!hl.has(fb.id)) hl.set(fb.id, []);
+          if (hl.get(fb.id).indexOf(b) < 0) hl.get(fb.id).push(b);
+        }
+      }
+    }
+  } catch (e) {}
+  return hl;
+}
+function tlDetailHtml(g, rows, shifts, dec, reds) {
   // Внутри общего отрезка у каждого файла показываем его собственные
   // № и тайминги как в Subtitle Edit — так удобно сверять с открытым файлом.
   // Общий отрезок нужен, т.к. нарезка у файлов разная и № 1-в-1 не сходятся.
   // Сдвиг релиза уже учтён при нарезке: подпись под именем говорит, на сколько
   // секунд файл подвинут в сравнении (оригинальные тайминги в подписях не трогаем).
+  // dec — запись decisiveOf (почему отрезок зелёный), reds — массив
+  // {kind, fids} из lexicalContrast (почему оранжевый). Слова-триггеры
+  // подсвечиваем прямо в тексте реплик: зелёным — грязь конкурентов,
+  // оранжевым — разошедшиеся слова.
   const shOf = (fid) => (shifts && shifts[fid]) || 0;
   const metaOf = (it) => {
     const s = Math.min(it.c.startMs, it.c.endMs), e = Math.max(it.c.startMs, it.c.endMs);
     return "№" + fmtInt(it.c.index) + " · " + fmtTc(s) + " → " + fmtTc(e);
   };
-  const cueLine = (it) => '<div class="tl-cue"><div class="tl-cue-text">' +
-    esc(it.c.text).replace(/\n/g, "<br>") + '</div><div class="tl-cue-meta tiny mono">' + metaOf(it) + "</div></div>";
+  const winId = rows[0] ? rows[0].f.id : null;
+  let wScore = 0;
+  const wF = {};
+  try {
+    if (winId && typeof cueIssueScore === 'function' && typeof cueFlags === 'function') {
+      for (const it of g.items) {
+        if (it.f !== winId) continue;
+        if (!String(it.c.text || '').trim()) continue;
+        const sc = cueIssueScore(it.c);
+        if (sc > wScore) wScore = sc;
+        const fl = cueFlags(it.c);
+        for (const k in fl) if (fl[k]) wF[k] = 1;
+      }
+    }
+  } catch (e) {}
+  let nameMap = null;
+  try {
+    if (reds && reds.some((r) => r && r.kind === 'name')) nameMap = _nameHlMap(g, rows);
+  } catch (e) { nameMap = null; }
+  const redsFor = (fid) => (reds || []).filter((r) => r && r.fids && r.fids.indexOf(fid) >= 0);
+  const cueTextHl = (it, fid, isWin) => {
+    const raw = it.c.text;
+    let ranges = [];
+    try {
+      const toks = nameMap ? (nameMap.get(fid) || []) : [];
+      ranges = _hlRangesForCue(raw, fid, isWin, wScore, wF, redsFor(fid), toks);
+    } catch (e) { ranges = []; }
+    return _renderHl(raw, ranges);
+  };
+  const cueTextPlain = (it) => esc(it.c.text).replace(/\n/g, "<br>");
+  const cueRowStacked = (text, meta) => '<div class="tl-cue"><div class="tl-cue-text">' +
+    text + '</div><div class="tl-cue-meta tiny mono">' + meta + "</div></div>";
   const cuesOf = (fid) => g.items.filter((it) => it.f === fid);
-  let h = '<div class="tl-seg"><div class="tl-seghead">' + esc(t("segTitle", { id: fmtInt(g.id) })) +
-    ' · <span class="mono">' + fmtTc(g.startMs) + " → " + fmtTc(g.endMs) + "</span></div>";
+  // Кнопка-переключатель «колонки/строки» — только когда дорожек две, в правом углу шапки.
+  const twoLanes = (S.original ? 1 : 0) + rows.length === 2;
+  let h = '<div class="tl-seg"><div class="tl-seghead"><span class="tl-segtitle">' + esc(t("segTitle", { id: fmtInt(g.id) })) +
+    ' · <span class="mono">' + fmtTc(g.startMs) + " → " + fmtTc(g.endMs) + "</span></span>";
+  if (twoLanes) {
+    h += '<button type="button" class="tl-viewbtn" data-tlmode="1" title="' +
+      esc(t(TL_ROWS2 ? "tlViewColsT" : "tlViewRowsT")) + '">' +
+      esc(t(TL_ROWS2 ? "tlViewCols" : "tlViewRows")) + "</button>";
+  }
+  h += "</div>";
+  if (dec && dec.reasons && dec.reasons.length) {
+    const why = dec.reasons.join("; ");
+    h += '<div class="tl-why tl-why-dec">' + esc(t("tlDecBadge", { why: why.charAt(0).toUpperCase() + why.slice(1) })) + "</div>";
+  }
+  if (reds && reds.length) {
+    const kinds = [];
+    for (const r of reds) if (r && r.kind && kinds.indexOf(r.kind) < 0) kinds.push(r.kind);
+    const labels = kinds.map((k) => k === "prof" ? t("qSpotProf") : k === "name" ? t("qSpotName") : t("qSpotVy"));
+    const kt = labels.join(", ");
+    h += '<div class="tl-why tl-why-red">' + esc(t("tlRedBadge", { kinds: kt.charAt(0).toUpperCase() + kt.slice(1) })) + "</div>";
+  }
+  // Дорожки панели: заголовок + реплики (текст; мета «№ · время» — под ним).
+  // Две дорожки (два перевода без оригинала) — рядом, двумя колонками,
+  // строка к строке: заголовки, затем пары «текст / мета под ним» — как ряды
+  // в карточках, только без линий. У каждой колонки свои №/тайминги (нарезка
+  // у файлов разная). При 3+ всё как было — друг под другом.
+  const lanes = [];
   if (S.original) {
     const oItems = cuesOf(S.original.id).filter((it) => String(it.c.text || "").trim());
     const ot = textOf(g, S.original.id);
-    h += '<div class="tl-segrow"><span class="pill">' + esc(t("laneOrig")) + "</span><div>" +
-      (ot ? oItems.map(cueLine).join("") : '<span class="tiny">' + esc(t("noLine")) + "</span>") + "</div></div>";
+    lanes.push({
+      head: '<span class="pill">' + esc(t("laneOrig")) + "</span>",
+      cues: ot ? oItems.map((it) => ({ text: cueTextPlain(it), meta: metaOf(it) })) : [],
+    });
   }
   rows.forEach((r, i) => {
     const f = r.f;
     const sh = shOf(f.id);
     const items = cuesOf(f.id).filter((it) => String(it.c.text || "").trim());
-    h += '<div class="tl-segrow"><span class="pill' + (i === 0 ? " good" : "") + '">' + esc(f.fileName) + " • " + esc(authorFull(f)) +
-      (sh ? " · " + esc(fmtShift(sh)) : "") + "</span><div>" +
-      (items.length ? items.map(cueLine).join("") : '<span class="tiny">' + esc(t("skipped")) + "</span>") + "</div></div>";
+    lanes.push({
+      head: '<span class="pill' + (i === 0 ? " good" : "") + '">' + esc(f.fileName) + " • " + esc(authorFull(f)) +
+        (sh ? " · " + esc(fmtShift(sh)) : "") + "</span>",
+      cues: items.map((it) => ({ text: cueTextHl(it, f.id, i === 0), meta: metaOf(it) })),
+    });
   });
+  const skipTxt = '<span class="tiny">' + esc(t("skipped")) + "</span>";
+  if (lanes.length === 2 && !TL_ROWS2) {
+    const n = Math.max(lanes[0].cues.length, lanes[1].cues.length);
+    h += '<div class="tl-cols2">' +
+      '<div class="tl-cell tl-head">' + lanes[0].head + "</div>" +
+      '<div class="tl-cell tl-head">' + lanes[1].head + "</div>";
+    for (let k = 0; k < n; k++) {
+      const a = lanes[0].cues[k], b = lanes[1].cues[k];
+      h += '<div class="tl-cell tl-text">' + (a ? a.text : skipTxt) + "</div>" +
+        '<div class="tl-cell tl-text">' + (b ? b.text : skipTxt) + "</div>" +
+        '<div class="tl-cell tl-meta tiny mono">' + (a ? a.meta : "") + "</div>" +
+        '<div class="tl-cell tl-meta tiny mono">' + (b ? b.meta : "") + "</div>";
+    }
+    if (!n) h += '<div class="tl-cell tl-text">' + skipTxt + "</div>" + '<div class="tl-cell tl-text">' + skipTxt + "</div>";
+    h += "</div>";
+  } else {
+    for (const ln of lanes) {
+      h += '<div class="tl-segrow">' + ln.head + "<div>" +
+        (ln.cues.length ? ln.cues.map((c) => cueRowStacked(c.text, c.meta)).join("") : skipTxt) + "</div></div>";
+    }
+  }
   return h + "</div>";
 }
 
@@ -657,6 +947,7 @@ function renderArticle(groups, rows, ver, shifts) {
   // Сначала мат, потом имена, потом «вы/ты»; не больше 100 — иначе красным
   // станет всё и искать будет нечего.
   const redMap = new Map();
+  const redDetail = new Map();
   try {
     const sp = (rows[0] && rows[0].q && rows[0].q.diffSpots) || [];
     const winId = rows[0] ? rows[0].f.id : null;
@@ -667,7 +958,14 @@ function renderArticle(groups, rows, ver, shifts) {
       const all = (s.quotes || []).map((q) => q.fid);
       // спор всех со всеми (у двух файлов — всегда): смотрим глазами верхней дорожки
       if (winId && fids.length >= 2 && fids.length >= all.length && all.indexOf(winId) >= 0) fids = [winId];
-      redMap.set(s.gid, new Set(fids));
+      if (!redMap.has(s.gid)) redMap.set(s.gid, new Set());
+      const set = redMap.get(s.gid);
+      fids.forEach((fid) => set.add(fid));
+      // В панель — исходные fids пятна (кто реально стоит особняком): иначе при
+      // сворачивании «глазами верхней дорожки» мат, сидящий в чужом тексте,
+      // в чистый текст победителя не подсветится нигде, а плашка «Мат» горит.
+      if (!redDetail.has(s.gid)) redDetail.set(s.gid, []);
+      redDetail.get(s.gid).push({ kind: s.kind, fids: (s.fids || []).slice() });
     }
   } catch (e) {}
   h += timelineHtml(groups, rows, shifts);
@@ -696,6 +994,16 @@ function renderArticle(groups, rows, ver, shifts) {
     } catch (e) {}
   };
   detail.addEventListener("scroll", updateTlFade, { passive: true });
+  // Переключатель «колонки/строки» в шапке панели (только при двух дорожках):
+  // чистим кэш панели и перерисовываем текущий отрезок в другом виде.
+  detail.addEventListener("click", (e) => {
+    const b = e.target && e.target.closest ? e.target.closest("[data-tlmode]") : null;
+    if (!b) return;
+    TL_ROWS2 = !TL_ROWS2;
+    detailCache.clear();
+    const g = groups.find((x) => x && x.id === lastGid);
+    if (g) showDetail(g);
+  });
   const t0 = +rowsEl.dataset.t0, span = +rowsEl.dataset.span;
   const detailCache = new Map();
   let lastGid = -1, pinnedId = null, rafId = 0, lastX = 0;
@@ -717,7 +1025,7 @@ function renderArticle(groups, rows, ver, shifts) {
     lastGid = g.id;
     let html = detailCache.get(g.id);
     if (html === undefined) {
-      html = tlDetailHtml(g, rows, shifts);
+      html = tlDetailHtml(g, rows, shifts, decMap.get(g.id), redDetail.get(g.id));
       // панель одна на всех — кэш не даём расти бесконечно
       if (detailCache.size > 400) detailCache.clear();
       detailCache.set(g.id, html);
@@ -728,7 +1036,12 @@ function renderArticle(groups, rows, ver, shifts) {
     const pinned = pinnedId === g.id;
     if (pinned) {
       const head = detail.querySelector(".tl-seghead");
-      if (head) head.insertAdjacentHTML("beforeend", ' · <span class="tl-pin">' + esc(t("pinnedNote")) + "</span>");
+      if (head) {
+        const pin = ' · <span class="tl-pin">' + esc(t("pinnedNote")) + "</span>";
+        const btn = head.querySelector(".tl-viewbtn");
+        if (btn) btn.insertAdjacentHTML("beforebegin", pin);
+        else head.insertAdjacentHTML("beforeend", pin);
+      }
     }
     // рамка выбора на весь отрезок + доступность для скринридера
     const L = ((g.startMs - t0) / span) * 100, Wd = Math.max(((g.endMs - g.startMs) / span) * 100, 0.4);
